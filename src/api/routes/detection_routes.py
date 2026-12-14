@@ -34,11 +34,13 @@ from src.database.models import PredictionLog, User
 from src.core.auth_deps import get_current_user
 from src.core.detection_jobs import DetectionJob, DetectionJobs, JobOwner
 from src.core.security import SECRET_KEY
-from src.ml.inference import predictor, validate_claim_result
+from src.ml import model_policy
+from src.ml.inference import MAX_LEN, predictor, validate_claim_result
 from starlette.concurrency import run_in_threadpool
 
 from src.utils.political_guardrail import check_political_domain
 from src.utils.input_validation import MAX_CHARS, validate_input_text
+from src.utils.praproses import MAX_WORDS
 from src.utils.ocr_extractor import MAX_BYTES
 from src.utils.ocr_pipeline import (
     proses_gambar,
@@ -116,14 +118,15 @@ def _analyze_document_blocks(blocks):
     from src.ml.inference import get_predictor
 
     penilai = get_predictor()
-    return analyze_document(blocks, penilai), penilai.document_model_identity()
+    return analyze_document(blocks, penilai), penilai.document_model_identity(), penilai.rule
 
 
-def _document_words_analyzed(text, blocks, segments):
+def _validate_document_segments(text, blocks, segments, decision_rule: str) -> tuple[int, dict[int, float]]:
     cursor = 0
     next_word = 1
     analyzed_words = 0
-    for segment in segments:
+    agreements = {}
+    for index, segment in enumerate(segments):
         start, end = segment.start_char, segment.end_char
         expected = text[start:end]
         if (
@@ -150,8 +153,24 @@ def _document_words_analyzed(text, blocks, segments):
             raise ValueError("Halaman segmen tidak cocok dengan sumber.")
 
         if segment.status in ("dinilai", "ambigu"):
-            if not segment.label or not segment.votes_hoax or not segment.token_count:
-                raise ValueError("Keluaran penilaian segmen tidak lengkap.")
+            votes, seed_count = map(int, (segment.votes_hoax or "").split("/"))
+            if (
+                seed_count < 1
+                or seed_count != len(model_policy.SEEDS)
+                or not 0 <= votes <= seed_count
+                or segment.votes_hoax != f"{votes}/{seed_count}"
+            ):
+                raise ValueError("Jumlah suara segmen tidak sesuai.")
+            if (segment.status, segment.label) != model_policy.putuskan(votes, seed_count, rule=decision_rule):
+                raise ValueError("Status atau label segmen tidak sesuai aturan voting.")
+            if (
+                segment.token_count is None
+                or not 1 <= segment.token_count <= MAX_LEN
+                or count > MAX_WORDS
+                or segment.reason is not None
+            ):
+                raise ValueError("Keluaran penilaian segmen tidak sesuai.")
+            agreements[index] = max(votes, seed_count - votes) / seed_count
             analyzed_words += count
         elif segment.label is not None or segment.votes_hoax is not None or not segment.reason:
             raise ValueError("Status segmen yang belum dinilai tidak sesuai.")
@@ -159,7 +178,7 @@ def _document_words_analyzed(text, blocks, segments):
         next_word += count
     if text[cursor:].strip():
         raise ValueError("Bagian akhir sumber tidak tercatat.")
-    return analyzed_words
+    return analyzed_words, agreements
 
 
 def _document_explanation_token(owner: JobOwner, segment: DocumentSegmentResult, model_identity: str) -> str:
@@ -262,9 +281,9 @@ def _score_document(blocks, missing_pages, text, owner: JobOwner, *, save_image_
     if not _document_lock.acquire(blocking=False):
         raise HTTPException(status_code=503, detail="Analisis naskah lain sedang diproses. Silakan coba lagi.")
     try:
-        rows, model_identity = _analyze_document_blocks(blocks)
+        rows, model_identity, decision_rule = _analyze_document_blocks(blocks)
         segments = [DocumentSegmentResult.model_validate(row) for row in rows]
-        analyzed_words = _document_words_analyzed(text, blocks, segments)
+        analyzed_words, agreements = _validate_document_segments(text, blocks, segments, decision_rule)
         for segment in segments:
             segment.detection_id = None
             if model_identity and segment.status in ("dinilai", "ambigu"):
@@ -289,24 +308,16 @@ def _score_document(blocks, missing_pages, text, owner: JobOwner, *, save_image_
         missing_pages=missing_pages, segments=segments, reason=reason,
         sub_topik=sub_topik, latency_seconds=round(perf_counter() - started, 3),
     )
-    if save_image_segments and analyzed_words:
-        _save_image_segment_results(result, owner)
+    if save_image_segments and agreements:
+        _save_image_segment_results(result, owner, agreements)
     return result
 
 
-def _save_image_segment_results(result: DocumentAnalysisResponse, owner: JobOwner) -> None:
+def _save_image_segment_results(result: DocumentAnalysisResponse, owner: JobOwner, agreements: dict[int, float]) -> None:
     rows = []
     created_at = datetime.now(timezone.utc)
-    for index, segment in enumerate(result.segments, start=1):
-        if segment.status not in ("dinilai", "ambigu"):
-            continue
-        try:
-            votes, seed_count = map(int, (segment.votes_hoax or "").split("/"))
-            if seed_count < 1 or not 0 <= votes <= seed_count:
-                raise ValueError("Jumlah suara di luar rentang.")
-        except ValueError:
-            raise HTTPException(status_code=500, detail="Keluaran voting segmen tidak valid.") from None
-
+    for index, agreement in agreements.items():
+        segment = result.segments[index]
         pages = ", ".join(map(str, segment.page_numbers))
         row = PredictionLog(
             id=uuid4(),
@@ -317,10 +328,10 @@ def _save_image_segment_results(result: DocumentAnalysisResponse, owner: JobOwne
             political_topic=result.sub_topik or "ALL",
             process_status=segment.status,
             pattern_label=segment.label,
-            agreement_ratio=max(votes, seed_count - votes) / seed_count,
+            agreement_ratio=agreement,
             latency_seconds=None,
             narrative_text=(
-                f"{_IMAGE_SEGMENT_NARRATIVE_PREFIX}{index}. Halaman {pages}, "
+                f"{_IMAGE_SEGMENT_NARRATIVE_PREFIX}{index + 1}. Halaman {pages}, "
                 f"kata {segment.start_word}–{segment.end_word}. Suara hoaks {segment.votes_hoax}."
             ),
             created_at=created_at,
@@ -633,6 +644,23 @@ def get_detection_job(job_id: UUID, response: Response, current_user: User = Dep
             if not _is_lime_valid(log.lime_explanation):
                 raise HTTPException(status_code=404, detail="Penjelasan tersimpan tidak tersedia. Silakan minta kembali.")
             result = ExplanationResponse(status="success", message=result, explanation=log.lime_explanation)
+    elif job.status == "completed" and isinstance(result, DocumentAnalysisResponse):
+        detection_ids = {segment.detection_id for segment in result.segments if segment.detection_id is not None}
+        if detection_ids:
+            with SessionLocal() as db:
+                active_ids = {
+                    row.id for row in db.query(PredictionLog.id)
+                    .join(User, User.id == PredictionLog.user_id)
+                    .filter(
+                        PredictionLog.id.in_(detection_ids),
+                        PredictionLog.user_id == job.owner.user_id,
+                        User.is_active.is_(True),
+                        User.token_version == job.owner.token_version,
+                    ).all()
+                }
+            if active_ids != detection_ids:
+                _detection_jobs.discard_completed(job)
+                raise HTTPException(status_code=404, detail="Riwayat segmen gambar sudah tidak tersedia.")
     return DetectionJobResponse(
         job_id=job.id, status=job.status, result=result, error_status=job.error_status, message=job.message,
     )

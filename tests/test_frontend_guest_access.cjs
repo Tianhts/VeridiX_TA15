@@ -175,8 +175,8 @@ function* elements(node) {
 
 function home(auth, detectionState = {}) {
     const hooks = reactHooks();
-    const calls = { routes: [], history: [], detections: 0, detectionPayloads: [], extractions: [],
-        documents: [], reloads: 0, explanations: 0, resets: 0, profileRefreshes: 0 };
+    const calls = { routes: [], detections: 0, detectionPayloads: [], extractions: [],
+        documents: [], explanations: 0, resets: 0, profileRefreshes: 0 };
     const extractImage = async (...args) => {
         calls.extractions.push(args);
         const extracted = 'KPU mengumumkan jadwal pemilu kepada seluruh warga Indonesia melalui pengumuman resmi.';
@@ -209,10 +209,7 @@ function home(auth, detectionState = {}) {
             reset: () => { calls.resets++; },
             ...detectionState,
         }) },
-        '@/hooks/useHistory': { useHistory: enabled => {
-            calls.history.push(enabled);
-            return { reload: async () => { calls.reloads++; } };
-        } },
+        '@/hooks/useHistory': { useHistory: () => assert.fail('Home must not load an unused history list') },
     };
     for (const name of ['layout/UserShell', 'layout/HeaderStats', 'shared/GuestBanner',
         'detector/NewsInputForm', 'detector/VerdictCard', 'detector/DocumentResultCard']) {
@@ -226,12 +223,11 @@ function home(auth, detectionState = {}) {
     return { tree, formElement: form, form: form.props, card: card?.props, documentCard: documentCard?.props, calls, extractImage };
 }
 
-test('public homepage stays visible and never enables history before verified login', async () => {
+test('public homepage stays visible and blocks analysis before verified login', async () => {
     for (const ready of [false, true]) {
         const { tree, form, card, calls } = home({ user: null, ready });
         assert.equal([...elements(tree)].some(node => node.type === 'shared/GuestBanner'), ready);
         assert.equal(form.blocked, !ready);
-        assert.deepEqual(calls.history, [false]);
         assert.deepEqual(calls.routes, []);
         assert.equal(card.canAct, false);
         assert.equal(calls.resets, 1);
@@ -376,9 +372,8 @@ test('dashboard displays only valid saved hoax counts for the authenticated user
     assert.ok([...elements(guestCard)].some(node => node.props.children === 'Masuk untuk melihat'));
 });
 
-test('verified user refreshes history and profile counts after detection and feedback', async () => {
+test('verified user refreshes profile counts after detection and feedback', async () => {
     const { form, card, calls } = home({ user: { id: 'user-test', name: 'Test User', role: 'USER' }, ready: true });
-    assert.deepEqual(calls.history, [true]);
     assert.equal(form.loginRequired, false);
     assert.equal(card.canAct, true);
     assert.equal(calls.resets, 1);
@@ -386,10 +381,8 @@ test('verified user refreshes history and profile counts after detection and fee
     assert.equal(calls.explanations, 1);
     await form.onAnalyze('Presiden memimpin rapat pemerintah tentang kebijakan publik.');
     assert.equal(calls.detections, 1);
-    assert.equal(calls.reloads, 1);
     assert.equal(calls.profileRefreshes, 1);
     await card.onFeedbackSubmitted();
-    assert.equal(calls.reloads, 2);
     assert.equal(calls.profileRefreshes, 2);
     assert.deepEqual(calls.routes, []);
 });
@@ -409,22 +402,19 @@ test('home submits the entire document and the confirmed photo text through the 
         { text: longText }, { pages: [pages[0]], save_image_segments: true }, { pages, save_image_segments: true },
     ]);
     assert.equal(calls.detections, 0);
-    assert.equal(calls.reloads, 0);
     assert.equal(calls.profileRefreshes, 0);
 });
 
-test('saved image segments refresh the profile and history, while session-only text does not', async () => {
+test('only saved image segments refresh the profile after document analysis', async () => {
     const auth = { user: { id: 'image-owner', role: 'USER' }, ready: true };
     const { form, calls } = home(auth, { detectDocument: async request => ({
         segments: [{ detection_id: request.save_image_segments ? '759807fd-6c72-4af2-bd54-3b277193a8a0' : null }],
     }) });
     const text = 'DPR dan pemerintah membahas anggaran bantuan sosial untuk masyarakat.';
     await form.onAnalyze(text, 'TEXT', null, true);
-    assert.equal(calls.reloads, 0);
     assert.equal(calls.profileRefreshes, 0);
     await form.onAnalyze(text, 'IMAGE', null, true);
     await form.onAnalyzePages([{ page_number: 1, text }, { page_number: 2, text: null }]);
-    assert.equal(calls.reloads, 2);
     assert.equal(calls.profileRefreshes, 2);
 });
 
@@ -708,7 +698,6 @@ test('homepage forwards edited IMAGE input and server image URL, then refreshes 
     const imageUrl = 'https://images.example.test/saved-image.png';
     await form.onAnalyze(edited, 'IMAGE', imageUrl);
     assert.deepEqual(calls.detectionPayloads, [[edited, 'IMAGE', imageUrl]]);
-    assert.equal(calls.reloads, 1);
     assert.equal(calls.profileRefreshes, 1);
     const childrenText = JSON.stringify(tree, (_key, value) => typeof value === 'function' ? undefined : value);
     assert.equal(childrenText.includes('// GANTI'), false, 'Implementation notes must not render as page text');
@@ -716,7 +705,7 @@ test('homepage forwards edited IMAGE input and server image URL, then refreshes 
     assert.notEqual(other.formElement.key, formElement.key, 'Account change must remount the input form');
 });
 
-test('homepage forwards independent OCR errors and does not refresh history for extraction alone', async () => {
+test('homepage forwards independent OCR errors and does not refresh the profile for extraction alone', async () => {
     const detail = 'Kualitas pembacaan teks rendah. Gunakan gambar yang lebih jelas.';
     const { form, calls } = home({ user: { id: 'account-A', role: 'USER' }, ready: true }, {
         ocrLoading: true, ocrError: detail,
@@ -726,7 +715,6 @@ test('homepage forwards independent OCR errors and does not refresh history for 
     await form.onExtractImage(new Blob(['image'], { type: 'image/png' }));
     assert.equal(calls.extractions.length, 1);
     assert.equal(calls.detections, 0);
-    assert.equal(calls.reloads, 0);
     assert.equal(calls.profileRefreshes, 0);
 });
 

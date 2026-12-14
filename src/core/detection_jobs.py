@@ -92,6 +92,11 @@ class DetectionJobs:
             raise HTTPException(status_code=404, detail="Pekerjaan tidak tersedia. Jalankan kembali jika diperlukan.")
         return job
 
+    def discard_completed(self, job: DetectionJob) -> None:
+        with self._lock:
+            if job.status == "completed" and self._jobs.get(job.id) is job:
+                del self._jobs[job.id]
+
     def _run(self, job: DetectionJob, work: Callable[[], object]):
         with self._lock:
             job = replace(job, status="processing")

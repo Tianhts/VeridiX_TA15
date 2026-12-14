@@ -3,15 +3,17 @@
 import { useEffect, useRef, useState } from "react";
 import { isAxiosError } from "axios";
 import { getApiConnectionMessage } from "@/lib/apiClient";
+import { FeedbackSubmissionError } from "@/lib/detectionFeedback";
+import type { FeedbackClaim } from "@/lib/detectionFeedback";
 import { X, CheckCircle, XCircle } from "lucide-react";
 
 interface FeedbackModalProps {
     onClose: () => void;
-    onSubmit: (claimedVerdict: "BERPOLA HOAKS" | "TIDAK BERPOLA HOAKS", note: string) => Promise<void>;
+    onSubmit: (claimedVerdict: FeedbackClaim, note: string) => Promise<void>;
 }
 
 export default function FeedbackModal({ onClose, onSubmit }: FeedbackModalProps) {
-    const [claim, setClaim] = useState<"BERPOLA HOAKS" | "TIDAK BERPOLA HOAKS">("BERPOLA HOAKS");
+    const [claim, setClaim] = useState<FeedbackClaim>("BERPOLA HOAKS");
     const [note, setNote] = useState("");
     const [submitting, setSubmitting] = useState(false);
     const [error, setError] = useState<string | null>(null);
@@ -37,6 +39,10 @@ export default function FeedbackModal({ onClose, onSubmit }: FeedbackModalProps)
             await onSubmit(claim, note);
         } catch (err: unknown) {
             if (!mountedRef.current) return;
+            if (err instanceof FeedbackSubmissionError) {
+                setError(err.message);
+                return;
+            }
             const detail = isAxiosError<{ detail?: string | Array<{ msg?: string }> }>(err)
                 ? err.response?.data?.detail : undefined;
             const validationMessage = Array.isArray(detail)

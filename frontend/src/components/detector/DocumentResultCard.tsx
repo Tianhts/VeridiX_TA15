@@ -6,7 +6,8 @@ import { AIAnalysisLoading } from "@/components/shared/AIAnalysisIcon";
 import DisclaimerBanner from "@/components/detector/DisclaimerBanner";
 import FeedbackModal from "@/components/detector/FeedbackModal";
 import LimeHighlighter from "@/components/detector/LimeHighlighter";
-import { apiClient } from "@/lib/apiClient";
+import { requireFeedbackSession, submitDetectionFeedback } from "@/lib/detectionFeedback";
+import type { DetectionFeedbackTarget } from "@/lib/detectionFeedback";
 import { DEFAULT_SETTINGS, SETTINGS_KEY, readUserSettings } from "@/lib/userSettings";
 import type { ExplanationData } from "@/types/detector";
 import type { DocumentAnalysisResult, DocumentSegment, DocumentStatus } from "@/types/document-analysis";
@@ -57,11 +58,8 @@ function savedDetectionId(segment: DocumentSegment): string | null {
         typeof id === "string" && id.trim() ? id : null;
 }
 
-interface SegmentFeedbackTarget {
+interface SegmentFeedbackTarget extends DetectionFeedbackTarget {
     result: DocumentAnalysisResult;
-    detectionId: string;
-    label: string | null;
-    token: string;
 }
 
 interface Props {
@@ -258,9 +256,10 @@ export default function DocumentResultCard({
                                                     <button
                                                         type="button"
                                                         onClick={() => {
-                                                            const token = localStorage.getItem("token");
-                                                            if (!token) return;
-                                                            const target = { result, detectionId: id, label: segment.label, token };
+                                                            const target = {
+                                                                result, detectionId: id, modelLabel: segment.label,
+                                                                token: localStorage.getItem("token"),
+                                                            };
                                                             feedbackRef.current = target;
                                                             setFeedback(target);
                                                             setFeedbackSuccess(null);
@@ -289,19 +288,10 @@ export default function DocumentResultCard({
                         key={activeFeedback.detectionId}
                         onClose={() => closeFeedback(activeFeedback)}
                         onSubmit={async (claim, note) => {
-                            const isCurrent = () => feedbackRef.current === activeFeedback &&
-                                localStorage.getItem("token") === activeFeedback.token;
-                            if (!isCurrent()) return;
-                            const response = await apiClient.post<{ status: string; data?: { detection_id?: string } }>("/api/v1/feedback", {
-                                detection_id: activeFeedback.detectionId,
-                                is_agreed: claim === activeFeedback.label,
-                                claimed_label: claim,
-                                user_notes: note.trim() || null,
-                            }, { headers: { Authorization: `Bearer ${activeFeedback.token}` } });
-                            if (!isCurrent()) return;
-                            if (response.data?.status !== "success" || response.data?.data?.detection_id !== activeFeedback.detectionId) {
-                                throw new Error("Pengiriman umpan balik belum dikonfirmasi server.");
-                            }
+                            if (feedbackRef.current !== activeFeedback) return;
+                            await submitDetectionFeedback(activeFeedback, claim, note);
+                            if (feedbackRef.current !== activeFeedback) return;
+                            requireFeedbackSession(activeFeedback.token);
                             closeFeedback(activeFeedback);
                             setFeedbackSuccess({ result: activeFeedback.result, detectionId: activeFeedback.detectionId });
                             try {

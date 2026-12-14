@@ -206,7 +206,7 @@ class DocumentRouteTests(unittest.TestCase):
         self.assertEqual(self.backend.received, [])
 
     def test_broken_span_cannot_appear_as_complete(self):
-        with patch.object(detection_routes, "_analyze_document_blocks", return_value=([], "fixture-model")):
+        with patch.object(detection_routes, "_analyze_document_blocks", return_value=([], "fixture-model", "unanimous")):
             response = self.client.post(DOCUMENT_PATH, json={"text": POLITICAL_TEXT})
             self.assertEqual(response.status_code, 500)
 

@@ -12,20 +12,20 @@ const frontendRequire = createRequire(path.join(frontend, 'package.json'));
 const ts = frontendRequire('typescript');
 const axios = frontendRequire('axios');
 
-function load(relativePath, mocks = {}) {
+function load(relativePath, mocks = {}, globals = {}) {
     const filename = path.join(frontend, 'src', relativePath);
     const { outputText } = ts.transpileModule(fs.readFileSync(filename, 'utf8'), {
         fileName: filename,
-        compilerOptions: { module: ts.ModuleKind.CommonJS, jsx: ts.JsxEmit.ReactJSX },
+        compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS, jsx: ts.JsxEmit.ReactJSX },
     });
     const module = { exports: {} };
     vm.runInNewContext(outputText, {
-        module, exports: module.exports, process, console, URL,
+        module, exports: module.exports, process, console, URL, ...globals,
         alert: () => assert.fail('Feedback must not report success or failure through alert'),
         require: name => Object.hasOwn(mocks, name) ? mocks[name] :
-            name.startsWith('@/types/') ? load(name.slice(2) + '.ts', mocks) :
-            name.startsWith('@/') && fs.existsSync(path.join(frontend, 'src', name.slice(2) + '.tsx')) ? load(name.slice(2) + '.tsx', mocks) :
-            name.startsWith('@/') && fs.existsSync(path.join(frontend, 'src', name.slice(2) + '.ts')) ? load(name.slice(2) + '.ts', mocks) :
+            name.startsWith('@/types/') ? load(name.slice(2) + '.ts', mocks, globals) :
+            name.startsWith('@/') && fs.existsSync(path.join(frontend, 'src', name.slice(2) + '.tsx')) ? load(name.slice(2) + '.tsx', mocks, globals) :
+            name.startsWith('@/') && fs.existsSync(path.join(frontend, 'src', name.slice(2) + '.ts')) ? load(name.slice(2) + '.ts', mocks, globals) :
             frontendRequire(name),
     }, { filename });
     return module.exports;
@@ -33,7 +33,7 @@ function load(relativePath, mocks = {}) {
 
 const { getApiConnectionMessage } = load('lib/apiClient.ts');
 
-function component(relativePath, props, mocks = {}) {
+function component(relativePath, props, mocks = {}, globals = {}) {
     const slots = [];
     let cursor = 0;
     let dirty = false;
@@ -65,7 +65,7 @@ function component(relativePath, props, mocks = {}) {
             }
         },
     };
-    const Component = load(relativePath, { ...mocks, react }).default;
+    const Component = load(relativePath, { ...mocks, react }, globals).default;
     return {
         render(nextProps = props) {
             props = nextProps;
@@ -112,20 +112,30 @@ function button(tree, label) {
     return found;
 }
 
-function detection(id = '00000000-0000-4000-8000-000000000001', label = 'BERPOLA HOAKS', status = 'dinilai') {
+const defaultDetectionId = '00000000-0000-4000-8000-000000000001';
+
+function detection(id = defaultDetectionId, label = 'BERPOLA HOAKS', status = 'dinilai') {
     return { status: 'success', data: { id, input_text: 'KPU mengumumkan tahapan pemilu.',
         is_political: true, process_status: status, pattern_label: label, explanation: null } };
 }
 
-function card(props = {}, post = async () => ({ data: { status: 'success' } })) {
-    return component('components/detector/VerdictCard.tsx', {
+function confirmation(detectionId = defaultDetectionId) {
+    return { data: { status: 'success', data: { detection_id: detectionId } } };
+}
+
+function card(props = {}, post = async (_url, body) => confirmation(body.detection_id)) {
+    let token = 'fixture-token';
+    const globals = { localStorage: { getItem: key => key === 'token' ? token : null } };
+    const feedbackApi = load('lib/detectionFeedback.ts', { '@/lib/apiClient': { apiClient: { post } } }, globals);
+    const verdict = component('components/detector/VerdictCard.tsx', {
         result: detection(), loading: false, canAct: true, ...props,
     }, {
-        '@/lib/apiClient': { apiClient: { post } },
+        '@/lib/detectionFeedback': feedbackApi,
         './LimeHighlighter': { default: 'LimeHighlighter' },
         './DisclaimerBanner': { default: 'DisclaimerBanner' },
         './FeedbackModal': { default: 'FeedbackModal' },
-    });
+    }, globals);
+    return { ...verdict, feedbackApi, setToken(value) { token = value; } };
 }
 
 function modalNode(tree) { return [...elements(tree)].find(node => node.type === 'FeedbackModal'); }
@@ -136,6 +146,7 @@ function openModal(parent) {
     assert.ok(element, 'Feedback modal must open');
     const child = component('components/detector/FeedbackModal.tsx', element.props, {
         '@/lib/apiClient': { getApiConnectionMessage },
+        '@/lib/detectionFeedback': parent.feedbackApi,
     });
     child.render();
     return child;
@@ -155,7 +166,7 @@ for (const model of ['BERPOLA HOAKS', 'TIDAK BERPOLA HOAKS']) {
             const requests = [];
             let refreshed = 0;
             const parent = card({ result: detection(undefined, model), onFeedbackSubmitted: () => { refreshed++; } },
-                async (url, body) => { requests.push({ url, body }); return { data: { status: 'success' } }; });
+                async (url, body, config) => { requests.push({ url, body, config }); return confirmation(body.detection_id); });
             const modal = openModal(parent);
             button(modal.render(), 'Menurut saya ' + claim).props.onClick();
             writeNote(modal, '  Klarifikasi dari sumber resmi.  ');
@@ -164,6 +175,7 @@ for (const model of ['BERPOLA HOAKS', 'TIDAK BERPOLA HOAKS']) {
             await button(tree, 'Kirim Masukan').props.onClick();
             assert.equal(requests.length, 1);
             assert.equal(requests[0].url, '/api/v1/feedback');
+            assert.equal(requests[0].config.headers.Authorization, 'Bearer fixture-token');
             assert.deepEqual(JSON.parse(JSON.stringify(requests[0].body)), {
                 detection_id: '00000000-0000-4000-8000-000000000001',
                 is_agreed: claim === model, claimed_label: claim, user_notes: 'Klarifikasi dari sumber resmi.',
@@ -178,7 +190,7 @@ for (const model of ['BERPOLA HOAKS', 'TIDAK BERPOLA HOAKS']) {
 test('binary correction disagrees with an ambiguous model decision', async () => {
     let payload;
     const parent = card({ result: detection(undefined, 'PERLU VERIFIKASI (SEED TIDAK SEPAKAT)', 'ambigu') },
-        async (_url, body) => { payload = body; return { data: { status: 'success' } }; });
+        async (_url, body) => { payload = body; return confirmation(body.detection_id); });
     const modal = openModal(parent);
     await button(modal.render(), 'Kirim Masukan').props.onClick();
     assert.equal(payload.claimed_label, 'BERPOLA HOAKS');
@@ -232,7 +244,7 @@ test('duplicate submits are synchronously blocked while loading and controls are
     assert.equal([...elements(busy)].find(node => node.type === 'textarea').props.disabled, true);
     button(busy, 'Batal').props.onClick();
     assert.ok(modalNode(parent.render()));
-    pending.resolve({ data: { status: 'success' } });
+    pending.resolve(confirmation());
     await first;
     assert.equal(requests, 1);
     assert.ok(statusNode(parent.render()));
@@ -240,7 +252,7 @@ test('duplicate submits are synchronously blocked while loading and controls are
 
 test('notes longer than 1000 characters are rejected before HTTP', async () => {
     let requests = 0;
-    const parent = card({}, async () => { requests++; return { data: { status: 'success' } }; });
+    const parent = card({}, async () => { requests++; return confirmation(); });
     const modal = openModal(parent);
     writeNote(modal, 'x'.repeat(1001));
     await button(modal.render(), 'Kirim Masukan').props.onClick();
@@ -275,7 +287,7 @@ test('late feedback completion cannot close another result modal or show success
     parent.render({ result: detection('00000000-0000-4000-8000-000000000002'), loading: false, canAct: true,
         onFeedbackSubmitted: () => { refreshed++; } });
     openModal(parent);
-    pending.resolve({ data: { status: 'success' } });
+    pending.resolve(confirmation());
     await sending;
     assert.equal(modalNode(parent.render()).key, '00000000-0000-4000-8000-000000000002');
     assert.equal(statusNode(parent.render()), undefined);
@@ -289,7 +301,7 @@ test('session invalidation hides the modal and discards its late success', async
     const sending = button(modal.render(), 'Kirim Masukan').props.onClick();
     modal.unmount();
     parent.render({ result: detection(), loading: false, canAct: false });
-    pending.resolve({ data: { status: 'success' } });
+    pending.resolve(confirmation());
     await sending;
     assert.equal(modalNode(parent.render()), undefined);
     assert.equal(statusNode(parent.render()), undefined);
@@ -299,7 +311,7 @@ test('session invalidation hides the modal and discards its late success', async
 test('refresh callback failure does not turn already saved feedback into a submission failure', async () => {
     let requests = 0;
     const parent = card({ onFeedbackSubmitted: async () => { throw new Error('Refresh unavailable'); } },
-        async () => { requests++; return { data: { status: 'success' } }; });
+        async () => { requests++; return confirmation(); });
     const modal = openModal(parent);
     await button(modal.render(), 'Kirim Masukan').props.onClick();
     assert.equal(requests, 1);
@@ -322,15 +334,52 @@ test('saved acknowledgement survives a temporary permission refresh for the same
     assert.equal(modalNode(parent.render()), undefined);
 });
 
-test('a response without success acknowledgement does not close the draft or show success', async () => {
-    const parent = card({}, async () => ({ data: { status: 'error' } }));
+test('acknowledgement requires success and the current detection ID', async () => {
+    for (const response of [
+        { data: { status: 'error', data: { detection_id: defaultDetectionId } } },
+        { data: { status: 'success' } },
+        confirmation('00000000-0000-4000-8000-000000000002'),
+    ]) {
+        const parent = card({ onFeedbackSubmitted: () => assert.fail('Invalid acknowledgement refreshed the view') }, async () => response);
+        const modal = openModal(parent);
+        writeNote(modal, 'Menunggu konfirmasi penyimpanan.');
+        await button(modal.render(), 'Kirim Masukan').props.onClick();
+        assert.ok(modalNode(parent.render()));
+        assert.equal(statusNode(parent.render()), undefined);
+        const tree = modal.render();
+        assert.equal(text([...elements(tree)].find(node => node.props.role === 'alert')),
+            'Penyimpanan masukan belum dikonfirmasi untuk hasil ini.');
+        assert.equal([...elements(tree)].find(node => node.type === 'textarea').props.value, 'Menunggu konfirmasi penyimpanan.');
+    }
+});
+
+test('changing the token while the modal stays open keeps the draft and explains the blocked submission', async () => {
+    const parent = card({}, async () => assert.fail('Submission used a different token'));
     const modal = openModal(parent);
-    writeNote(modal, 'Menunggu konfirmasi penyimpanan.');
+    writeNote(modal, 'Catatan dari sesi awal.');
+    parent.setToken('another-fixture-token');
     await button(modal.render(), 'Kirim Masukan').props.onClick();
     assert.ok(modalNode(parent.render()));
     assert.equal(statusNode(parent.render()), undefined);
-    assert.equal(text([...elements(modal.render())].find(node => node.props.role === 'alert')),
-        'Umpan balik gagal dikirim. Coba lagi.');
+    const tree = modal.render();
+    assert.match(text([...elements(tree)].find(node => node.props.role === 'alert')), /Sesi berubah/);
+    assert.equal([...elements(tree)].find(node => node.type === 'textarea').props.value, 'Catatan dari sesi awal.');
+});
+
+test('a late confirmation after a token change cannot update the modal or refresh the account', async () => {
+    const pending = deferred();
+    const parent = card({ onFeedbackSubmitted: () => assert.fail('Different session refreshed') }, async (_url, _body, config) => {
+        assert.equal(config.headers.Authorization, 'Bearer fixture-token');
+        return pending.promise;
+    });
+    const modal = openModal(parent);
+    const sending = button(modal.render(), 'Kirim Masukan').props.onClick();
+    parent.setToken('another-fixture-token');
+    pending.resolve(confirmation());
+    await sending;
+    assert.ok(modalNode(parent.render()));
+    assert.equal(statusNode(parent.render()), undefined);
+    assert.match(text([...elements(modal.render())].find(node => node.props.role === 'alert')), /Sesi berubah/);
 });
 
 test('card hooks remain stable and an eligible result exposes feedback without a PDF button', () => {
@@ -393,7 +442,7 @@ test('feedback still submits correctly while an existing LIME explanation is col
     result.data.explanation = { explanation_available: true, num_samples: 200,
         tokens: [{ word: 'klaim', weight: 0.2, influence: 'KE_HOAKS' }] };
     const parent = card({ result, onRequestExplanation: () => { explanationRequests++; } },
-        async (url, body) => { requests.push({ url, body }); return { data: { status: 'success' } }; });
+        async (url, body) => { requests.push({ url, body }); return confirmation(body.detection_id); });
     const toggle = tree => [...elements(tree)].find(node => node.type === 'button' && typeof node.props['aria-expanded'] === 'boolean');
     toggle(parent.render()).props.onClick();
     const modal = openModal(parent);

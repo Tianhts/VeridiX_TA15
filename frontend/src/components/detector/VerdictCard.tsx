@@ -1,7 +1,8 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
-import { apiClient } from "@/lib/apiClient";
+import { requireFeedbackSession, submitDetectionFeedback } from "@/lib/detectionFeedback";
+import type { DetectionFeedbackTarget } from "@/lib/detectionFeedback";
 import { DEFAULT_SETTINGS, SETTINGS_KEY, readUserSettings } from "@/lib/userSettings";
 import {
     CheckCircle,
@@ -55,7 +56,7 @@ export default function VerdictCard({
     limeError = null,
     onFeedbackSubmitted,
 }: VerdictCardProps) {
-    const [feedbackForId, setFeedbackForId] = useState<string | null>(null);
+    const [feedback, setFeedback] = useState<DetectionFeedbackTarget | null>(null);
     const [feedbackSuccess, setFeedbackSuccess] = useState<string | null>(null);
     const [showLime, setShowLime] = useState(true);
     const [showAnalyzedText, setShowAnalyzedText] = useState(false);
@@ -79,12 +80,12 @@ export default function VerdictCard({
     const feedbackStatus = String(result?.data?.process_status || (result?.data?.prediction ? "dinilai" : "ditolak")).toLowerCase();
     const feedbackTarget = !loading && canAct && typeof feedbackId === "string" && feedbackId.trim() &&
         (feedbackStatus === "dinilai" || feedbackStatus === "ambigu") ? feedbackId : null;
-    const feedbackTargetRef = useRef<string | null>(feedbackTarget);
+    const feedbackRef = useRef<DetectionFeedbackTarget | null>(null);
+    const activeFeedback = feedback?.detectionId === feedbackTarget ? feedback : null;
 
     useEffect(() => {
-        feedbackTargetRef.current = feedbackTarget;
-        setFeedbackForId(null);
-        return () => { feedbackTargetRef.current = null; };
+        setFeedback(null);
+        return () => { feedbackRef.current = null; };
     }, [feedbackTarget]);
 
     useEffect(() => { setFeedbackSuccess(null); }, [feedbackId]);
@@ -313,6 +314,12 @@ export default function VerdictCard({
     const canExplain = Boolean(d.id) && (processStatus === "dinilai" || processStatus === "ambigu");
     const canFeedback = Boolean(feedbackTarget) && (isHoax || isNonHoax || isAmbiguous);
 
+    function closeFeedback(target: DetectionFeedbackTarget) {
+        if (feedbackRef.current !== target) return;
+        feedbackRef.current = null;
+        setFeedback(null);
+    }
+
     // ── 6. NARASI KETERANGAN SISTEM ──────────────────────────────────────────
     let narrative = d.narrative_text || d.narrative_explanation || d.reason;
     if (!narrative) {
@@ -517,9 +524,15 @@ export default function VerdictCard({
                     <button
                         type="button"
                         onClick={() => {
-                            if (!canFeedback) return;
+                            if (!canFeedback || !feedbackTarget) return;
+                            const target = {
+                                detectionId: feedbackTarget,
+                                modelLabel: isAmbiguous ? null : isHoax ? "BERPOLA HOAKS" : "TIDAK BERPOLA HOAKS",
+                                token: localStorage.getItem("token"),
+                            };
+                            feedbackRef.current = target;
                             setFeedbackSuccess(null);
-                            setFeedbackForId(feedbackTarget);
+                            setFeedback(target);
                         }}
                         disabled={!canFeedback}
                         className="rounded-xl border border-rose-200/70 bg-rose-50 px-3 py-1.5 text-xs font-semibold text-rose-700 transition hover:bg-rose-100 disabled:opacity-40"
@@ -529,27 +542,17 @@ export default function VerdictCard({
                 </div>
 
                 {/* Modal Umpan Balik */}
-                {feedbackTarget && feedbackForId === feedbackTarget && (
+                {activeFeedback && (
                     <FeedbackModal
-                        key={feedbackTarget}
-                        onClose={() => setFeedbackForId(current => current === feedbackTarget ? null : current)}
+                        key={activeFeedback.detectionId}
+                        onClose={() => closeFeedback(activeFeedback)}
                         onSubmit={async (claim, note) => {
-                            const targetId = feedbackTarget;
-                            if (!canFeedback || feedbackTargetRef.current !== targetId) return;
-                            const modelLabel = isAmbiguous ? "PERLU KONFIRMASI"
-                                : isHoax ? "BERPOLA HOAKS" : "TIDAK BERPOLA HOAKS";
-                            const response = await apiClient.post<{ status: string }>("/api/v1/feedback", {
-                                detection_id: targetId,
-                                is_agreed: claim === modelLabel,
-                                claimed_label: claim,
-                                user_notes: note.trim() || null,
-                            });
-                            if (response.data?.status !== "success") {
-                                throw new Error("Pengiriman umpan balik belum dikonfirmasi server.");
-                            }
-                            if (feedbackTargetRef.current !== targetId) return;
-                            setFeedbackForId(current => current === targetId ? null : current);
-                            setFeedbackSuccess(targetId);
+                            if (!canFeedback || feedbackRef.current !== activeFeedback) return;
+                            await submitDetectionFeedback(activeFeedback, claim, note);
+                            if (feedbackRef.current !== activeFeedback) return;
+                            requireFeedbackSession(activeFeedback.token);
+                            closeFeedback(activeFeedback);
+                            setFeedbackSuccess(activeFeedback.detectionId);
                             try {
                                 await onFeedbackSubmitted?.();
                             } catch {

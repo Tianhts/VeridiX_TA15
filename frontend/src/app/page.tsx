@@ -4,7 +4,6 @@ import { useEffect } from "react";
 import { useRouter } from "next/navigation";
 import { useAuth } from "@/hooks/useAuth";
 import { useDetection } from "@/hooks/useDetection";
-import { useHistory } from "@/hooks/useHistory";
 import type { InputSourceType } from "@/types/detector";
 import { DOCUMENT_SEGMENT_WORD_LIMIT, documentWordCount } from "@/types/document-analysis";
 import type { DocumentAnalysisRequest, DocumentPage } from "@/types/document-analysis";
@@ -25,7 +24,6 @@ export default function Home() {
     const userId = user?.id ?? null;
     const analysisOwnerId = isRegularUser ? userId : null;
     const d = useDetection(analysisOwnerId);
-    const history = useHistory(isRegularUser);
 
     // Sesi berakhir atau pengguna berganti: bersihkan hasil dan permintaan aktif
     useEffect(() => {
@@ -47,13 +45,9 @@ export default function Home() {
         return isRegularUser;
     };
 
-    const refreshSavedData = async () => {
-        if (isRegularUser) await Promise.all([history.reload(), refreshUser()]);
-    };
-
     const analyzeDocument = async (payload: DocumentAnalysisRequest) => {
         const result = await d.detectDocument(payload);
-        if (result?.segments.some(segment => segment.detection_id)) await refreshSavedData();
+        if (result?.segments.some(segment => segment.detection_id)) await refreshUser();
     };
 
     const analyze = async (
@@ -70,7 +64,7 @@ export default function Home() {
             return;
         }
         const result = await d.detectText(text, source, imageUrl);
-        if (result) await refreshSavedData();
+        if (result) await refreshUser();
     };
 
     const analyzePages = async (pages: DocumentPage[]) => {
@@ -127,7 +121,7 @@ export default function Home() {
                         explanationError={d.documentExplanationError}
                         onRequestExplanation={d.requestDocumentExplanation}
                         canAct={isRegularUser}
-                        onFeedbackSubmitted={refreshSavedData}
+                        onFeedbackSubmitted={refreshUser}
                     />
                 ) : (
                     <VerdictCard
@@ -137,7 +131,7 @@ export default function Home() {
                         limeLoading={d.limeLoading}
                         limeError={d.limeError}
                         canAct={isRegularUser}
-                        onFeedbackSubmitted={refreshSavedData}
+                        onFeedbackSubmitted={refreshUser}
                     />
                 )}
             </div>

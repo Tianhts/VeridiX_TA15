@@ -56,7 +56,7 @@ def mock_image_segments(blocks):
             "page_numbers": [page for page, _, _ in block["pages"]],
         })
         start_word += word_count
-    return segments, "fixture-model"
+    return segments, "fixture-model", "unanimous"
 
 
 class TestHistoryDetectionFlow(unittest.TestCase):
@@ -240,6 +240,53 @@ class TestHistoryDetectionFlow(unittest.TestCase):
                 self.assertEqual({row.id for row in rows}, ids)
                 self.assertEqual({row.user_id for row in rows}, {self.user_id})
                 self.assertEqual(len(rows), 2)
+            removed = next(iter(ids))
+            deleted = self.client.delete(f"/api/v1/users/history/{removed}", headers=self.user_headers)
+            self.assertEqual(deleted.status_code, 200)
+            stale = self.client.get(job_url, headers=self.user_headers)
+            self.assertEqual(stale.status_code, 404)
+            self.assertIn("Riwayat segmen gambar", stale.json()["detail"])
+            self.assertIn("Pekerjaan tidak tersedia", self.client.get(job_url, headers=self.user_headers).json()["detail"])
+            with self.memory.session_factory() as db:
+                self.assertEqual({row.id for row in db.query(PredictionLog).all()}, ids - {removed})
+
+    def test_invalid_image_segment_contract_cannot_be_persisted(self):
+        invalid_segments = [
+            {"label": "LABEL TIDAK DIKENAL"},
+            {"status": "dinilai", "label": "BERPOLA HOAKS"},
+            {"votes_hoax": "2/2"},
+            {"votes_hoax": "4/3"},
+            {"token_count": 129},
+        ]
+        for invalid in invalid_segments:
+            def analyze(blocks):
+                rows, model_identity, rule = mock_image_segments(blocks)
+                rows[-1].update(invalid)
+                return rows, model_identity, rule
+
+            with self.subTest(invalid=invalid), \
+                    patch.object(detection_routes, "SessionLocal", self.memory.session_factory), \
+                    patch.object(detection_routes, "_analyze_document_blocks", side_effect=analyze):
+                response = self.client.post("/api/v1/detect/document", json=self.image_document(), headers=self.user_headers)
+                self.assertEqual(response.status_code, 500)
+                with self.memory.session_factory() as db:
+                    self.assertEqual(db.query(PredictionLog).count(), 0)
+
+    def test_image_segment_validation_respects_majority_rule(self):
+        def analyze(blocks):
+            rows, model_identity, _ = mock_image_segments(blocks)
+            rows[-1].update(status="dinilai", label="BERPOLA HOAKS")
+            return rows, model_identity, "majority"
+
+        with patch.object(detection_routes, "SessionLocal", self.memory.session_factory), \
+                patch.object(detection_routes, "_analyze_document_blocks", side_effect=analyze):
+            response = self.client.post("/api/v1/detect/document", json=self.image_document(), headers=self.user_headers)
+        self.assertEqual(response.status_code, 200, response.text)
+        segment = response.json()["segments"][-1]
+        self.assertEqual((segment["status"], segment["label"], segment["votes_hoax"]), ("dinilai", "BERPOLA HOAKS", "2/3"))
+        with self.memory.session_factory() as db:
+            row = db.get(PredictionLog, UUID(segment["detection_id"]))
+            self.assertEqual((row.process_status, row.pattern_label, row.agreement_ratio), ("dinilai", "BERPOLA HOAKS", 2 / 3))
 
     def test_image_segment_save_rechecks_session_after_inference(self):
         def score_with_session_change(blocks):
