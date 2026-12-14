@@ -33,7 +33,11 @@ Seluruh endpoint memakai autentikasi pengguna.
 
 Respons sukses memakai `{ "status": "success", "data": ... }`; hasil hapus memuat `data.id`. ID yang tidak ada dan ID milik akun lain sama-sama menghasilkan 404. Pengunjung tanpa autentikasi menerima 401. Jika transaksi gagal, riwayat dan feedback tidak boleh terhapus sebagian.
 
+Setelah satu segmen gambar dihapus, permintaan status pekerjaan yang masih memuat segmen itu menerima HTTP 404. Segmen lain yang tersimpan tetap tersedia melalui riwayat.
+
 Antarmuka menampilkan riwayat terbaru yang dimuat dari endpoint; pencarian, filter dan CSV berlaku pada data yang dimuat. Jangan menafsirkan angka pada layar sebagai jumlah seluruh data database jika melebihi batas daftar.
+
+Halaman Riwayat Saya mengambil daftar saat dibuka. Setelah deteksi atau masukan tersimpan, beranda memuat ulang profil untuk memperbarui hitungan pada kartu.
 
 ## Interpretasi data
 
