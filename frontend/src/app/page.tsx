@@ -7,7 +7,7 @@ import { useDetection } from "@/hooks/useDetection";
 import { useHistory } from "@/hooks/useHistory";
 import type { InputSourceType } from "@/types/detector";
 import { DOCUMENT_SEGMENT_WORD_LIMIT, documentWordCount } from "@/types/document-analysis";
-import type { DocumentPage } from "@/types/document-analysis";
+import type { DocumentAnalysisRequest, DocumentPage } from "@/types/document-analysis";
 
 import UserShell from "@/components/layout/UserShell";
 import HeaderStats from "@/components/layout/HeaderStats";
@@ -47,6 +47,15 @@ export default function Home() {
         return isRegularUser;
     };
 
+    const refreshSavedData = async () => {
+        if (isRegularUser) await Promise.all([history.reload(), refreshUser()]);
+    };
+
+    const analyzeDocument = async (payload: DocumentAnalysisRequest) => {
+        const result = await d.detectDocument(payload);
+        if (result?.segments.some(segment => segment.detection_id)) await refreshSavedData();
+    };
+
     const analyze = async (
         text: string,
         source: InputSourceType = "TEXT",
@@ -55,20 +64,17 @@ export default function Home() {
     ) => {
         if (!canAnalyze()) return;
         if (forceDocument || documentWordCount(text) > DOCUMENT_SEGMENT_WORD_LIMIT) {
-            await d.detectDocument(source === "IMAGE" ? { pages: [{ page_number: 1, text }] } : { text });
+            await analyzeDocument(source === "IMAGE"
+                ? { pages: [{ page_number: 1, text }], save_image_segments: true }
+                : { text });
             return;
         }
         const result = await d.detectText(text, source, imageUrl);
-        if (result) await Promise.all([history.reload(), refreshUser()]);
+        if (result) await refreshSavedData();
     };
 
     const analyzePages = async (pages: DocumentPage[]) => {
-        if (canAnalyze()) await d.detectDocument({ pages });
-    };
-
-    const refreshAfterFeedback = async () => {
-        if (!isRegularUser) return;
-        await Promise.all([history.reload(), refreshUser()]);
+        if (canAnalyze()) await analyzeDocument({ pages, save_image_segments: true });
     };
 
     // Tahan render UserShell hanya saat dialihkan ke /admin
@@ -120,6 +126,8 @@ export default function Home() {
                         explanationLoadingFor={d.documentExplanationLoadingFor}
                         explanationError={d.documentExplanationError}
                         onRequestExplanation={d.requestDocumentExplanation}
+                        canAct={isRegularUser}
+                        onFeedbackSubmitted={refreshSavedData}
                     />
                 ) : (
                     <VerdictCard
@@ -129,7 +137,7 @@ export default function Home() {
                         limeLoading={d.limeLoading}
                         limeError={d.limeError}
                         canAct={isRegularUser}
-                        onFeedbackSubmitted={refreshAfterFeedback}
+                        onFeedbackSubmitted={refreshSavedData}
                     />
                 )}
             </div>

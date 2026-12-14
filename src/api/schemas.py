@@ -1,4 +1,4 @@
-from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, StrictInt, model_validator
+from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, StrictBool, StrictInt, model_validator
 from typing import List, Optional, Any, Dict, Literal
 from uuid import UUID
 from datetime import date, datetime
@@ -24,11 +24,14 @@ class DocumentAnalysisRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
     text: Optional[str] = None
     pages: Optional[List[DocumentPageRequest]] = Field(default=None, min_length=1, max_length=DOCUMENT_MAX_PAGES)
+    save_image_segments: StrictBool = False
 
     @model_validator(mode="after")
     def check_source(self):
         if (self.text is None) == (self.pages is None):
             raise ValueError("Kirim satu naskah teks atau halaman dari satu dokumen.")
+        if self.save_image_segments and self.pages is None:
+            raise ValueError("Penyimpanan segmen gambar memerlukan daftar halaman.")
         if self.pages is not None:
             for position, page in enumerate(self.pages, start=1):
                 if page.page_number != position:
@@ -51,6 +54,7 @@ class DocumentSegmentResult(BaseModel):
     reason: Optional[str]
     page_numbers: List[StrictInt]
     explanation_token: Optional[str] = None
+    detection_id: Optional[UUID] = None
 
 
 class DocumentAnalysisResponse(BaseModel):

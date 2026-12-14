@@ -7,9 +7,9 @@ from unittest.mock import patch
 from uuid import UUID, uuid4
 
 from tests import test_auth_roles as auth_fixture
-from src.api.routes import detection_routes
+from src.api.routes import detection_routes, feedback_routes
 from src.core.detection_jobs import DetectionJobs
-from src.database.models import PredictionLog, UserFeedback
+from src.database.models import PredictionLog, User, UserFeedback
 
 
 def mock_classify_result(text):
@@ -30,6 +30,33 @@ def mock_classify_result(text):
         "latency_seconds": 0.185,
         "narrative_text": "Pernyataan resmi pemerintah mengenai alokasi anggaran.",
     }
+
+
+def mock_image_segments(blocks):
+    start_word = 1
+    segments = []
+    for block, decision in zip(blocks, (
+        ("dinilai", "BERPOLA HOAKS", "3/3"),
+        ("ambigu", "PERLU VERIFIKASI (SEED TIDAK SEPAKAT)", "2/3"),
+    ), strict=True):
+        status, label, votes = decision
+        text = block["text"]
+        word_count = len(text.split())
+        segments.append({
+            "start_char": block["start_char"],
+            "end_char": block["start_char"] + len(text),
+            "start_word": start_word,
+            "end_word": start_word + word_count - 1,
+            "text": text,
+            "token_count": word_count + 2,
+            "status": status,
+            "label": label,
+            "votes_hoax": votes,
+            "reason": None,
+            "page_numbers": [page for page, _, _ in block["pages"]],
+        })
+        start_word += word_count
+    return segments, "fixture-model"
 
 
 class TestHistoryDetectionFlow(unittest.TestCase):
@@ -122,6 +149,111 @@ class TestHistoryDetectionFlow(unittest.TestCase):
             finally:
                 let_model_finish.set()
                 jobs._executor.shutdown()
+
+    def image_document(self):
+        return {
+            "pages": [
+                {"page_number": 1, "text": self.edited_ocr_text},
+                {"page_number": 2, "text": None},
+                {"page_number": 3, "text": "DPR melanjutkan pembahasan program bantuan sosial bersama pemerintah di rapat terbuka."},
+            ],
+            "save_image_segments": True,
+        }
+
+    def test_saved_image_segments_link_history_feedback_and_trends(self):
+        self.client.app.include_router(feedback_routes.router, prefix="/api/v1")
+        with patch.object(detection_routes, "SessionLocal", self.memory.session_factory), \
+                patch.object(detection_routes, "_analyze_document_blocks", side_effect=mock_image_segments):
+            response = self.client.post("/api/v1/detect/document", json=self.image_document(), headers=self.user_headers)
+
+        self.assertEqual(response.status_code, 200, response.text)
+        payload = response.json()
+        self.assertEqual((payload["status"], payload["missing_pages"]), ("parsial", [2]))
+        definitive, ambiguous = payload["segments"]
+        ids = {definitive["detection_id"], ambiguous["detection_id"]}
+        self.assertEqual(len({UUID(value) for value in ids}), 2)
+
+        history = self.client.get("/api/v1/users/history", headers=self.user_headers).json()["data"]
+        self.assertEqual({item["id"] for item in history}, ids)
+        definitive_id = definitive["detection_id"]
+        detail_url = f"/api/v1/users/history/{definitive_id}"
+        self.assertEqual(self.client.get(detail_url, headers=self.admin_headers).status_code, 404)
+        detail = self.client.get(detail_url, headers=self.user_headers).json()["data"]
+        self.assertEqual(detail["input_text"], definitive["text"])
+        self.assertEqual(detail["input_type"], "IMAGE")
+        self.assertEqual(detail["pattern_label"], definitive["label"])
+        self.assertEqual(detail["agreement_ratio"], 1.0)
+        self.assertIsNone(detail["latency_seconds"])
+        self.assertIsNone(detail["image_url"])
+        self.assertIn("Halaman 1", detail["narrative_text"])
+        self.assertEqual(self.client.post(f"/api/v1/detect/{definitive_id}/explain", headers=self.user_headers).status_code, 409)
+
+        feedback = {"detection_id": definitive_id, "is_agreed": False,
+                    "claimed_label": "TIDAK BERPOLA HOAKS", "user_notes": "Catatan fixture."}
+        denied = self.client.post("/api/v1/feedback", json=feedback, headers=self.admin_headers)
+        self.assertEqual(denied.status_code, 403)
+        saved = self.client.post("/api/v1/feedback", json=feedback, headers=self.user_headers)
+        self.assertEqual(saved.status_code, 200, saved.text)
+        self.assertEqual(saved.json()["data"]["detection_id"], definitive_id)
+        for path, headers in (("/api/v1/feedback/my", self.user_headers),
+                              ("/api/v1/admin/feedbacks", self.admin_headers)):
+            listed = self.client.get(path, headers=headers)
+            self.assertEqual(listed.status_code, 200)
+            self.assertEqual([item["detection_id"] for item in listed.json()["data"]], [definitive_id])
+
+        profile = self.client.get("/api/v1/auth/me", headers=self.user_headers).json()
+        self.assertEqual((profile["total_detections"], profile["total_hoaxes"], profile["total_feedbacks"]), (2, 1, 1))
+
+        stats = self.client.get("/api/v1/admin/stats", headers=self.admin_headers).json()["data"]
+        self.assertEqual((stats["total_detections"], stats["total_hoaxes"], stats["total_ambiguous"]), (2, 1, 1))
+        self.assertEqual(stats["feedbacks"]["pending_review"], 1)
+        self.assertIsNone(stats["average_latency_seconds"])
+        for period in ("minggu", "bulan", "tahun"):
+            self.assertEqual(stats["detection_trends"][period][-1]["hoax"], 1)
+
+    def test_background_image_segments_are_saved_once_before_poll(self):
+        jobs = DetectionJobs()
+        self.addCleanup(jobs._executor.shutdown)
+        with patch.object(detection_routes, "SessionLocal", self.memory.session_factory), \
+                patch.object(detection_routes, "_detection_jobs", jobs), \
+                patch.object(detection_routes, "_analyze_document_blocks", side_effect=mock_image_segments):
+            accepted = self.client.post("/api/v1/detect/document?background=true", json=self.image_document(),
+                                        headers=self.user_headers)
+            self.assertEqual(accepted.status_code, 202, accepted.text)
+            job_url = f"/api/v1/detect/jobs/{accepted.json()['job_id']}"
+            deadline = monotonic() + 5
+            while monotonic() < deadline:
+                polled = self.client.get(job_url, headers=self.user_headers)
+                self.assertEqual(polled.status_code, 200)
+                result = polled.json()
+                if result["status"] in ("completed", "failed"):
+                    break
+                sleep(0.01)
+            else:
+                self.fail("Pekerjaan fixture belum selesai.")
+            self.assertEqual(result["status"], "completed", result)
+            ids = {UUID(segment["detection_id"]) for segment in result["result"]["segments"]}
+            self.assertEqual(self.client.get(job_url, headers=self.admin_headers).status_code, 404)
+            self.assertEqual(self.client.get(job_url, headers=self.user_headers).json(), result)
+            with self.memory.session_factory() as db:
+                rows = db.query(PredictionLog).all()
+                self.assertEqual({row.id for row in rows}, ids)
+                self.assertEqual({row.user_id for row in rows}, {self.user_id})
+                self.assertEqual(len(rows), 2)
+
+    def test_image_segment_save_rechecks_session_after_inference(self):
+        def score_with_session_change(blocks):
+            with self.memory.session_factory() as db:
+                db.get(User, self.user_id).token_version += 1
+                db.commit()
+            return mock_image_segments(blocks)
+
+        with patch.object(detection_routes, "SessionLocal", self.memory.session_factory), \
+                patch.object(detection_routes, "_analyze_document_blocks", side_effect=score_with_session_change):
+            response = self.client.post("/api/v1/detect/document", json=self.image_document(), headers=self.user_headers)
+        self.assertEqual(response.status_code, 401)
+        with self.memory.session_factory() as db:
+            self.assertEqual(db.query(PredictionLog).count(), 0)
 
     def test_full_detection_to_history_lifecycle(self):
 

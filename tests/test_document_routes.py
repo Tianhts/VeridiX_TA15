@@ -181,10 +181,13 @@ class DocumentRouteTests(unittest.TestCase):
         self.assertEqual((data["status"], data["missing_pages"]), ("lengkap", []))
         self.assertEqual(data["analyzed_words"], 4 * len(POLITICAL_TEXT.split()))
         self.assertEqual(sorted({p for s in data["segments"] for p in s["page_numbers"]}), [1, 2, 3, 4])
+        self.assertTrue(all(s["detection_id"] is None for s in data["segments"]))
 
     def test_rejection_and_request_limits(self):
         cases = [
             ({"text": POLITICAL_TEXT, "pages": [{"page_number": 1, "text": POLITICAL_TEXT}]}, 422),
+            ({"text": POLITICAL_TEXT, "save_image_segments": True}, 422),
+            ({"pages": [{"page_number": 1, "text": POLITICAL_TEXT}], "save_image_segments": "true"}, 422),
             ({"pages": [{"page_number": 2, "text": POLITICAL_TEXT}]}, 422),
             ({"pages": [{"page_number": 1, "text": " "}]}, 422),
             ({"pages": [{"page_number": number, "text": POLITICAL_TEXT} for number in range(1, 6)]}, 422),

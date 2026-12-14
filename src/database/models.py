@@ -80,7 +80,7 @@ class PredictionLog(Base):
     process_status = Column(String(30), default="DINILAI", nullable=False)
     pattern_label = Column(String(50), nullable=True)
     agreement_ratio = Column(Float, nullable=True)
-    latency_seconds = Column(Float, nullable=False)
+    latency_seconds = Column(Float, nullable=True)
     
     lime_explanation = Column(JSONB, nullable=True)
     narrative_text = Column(Text, nullable=True)

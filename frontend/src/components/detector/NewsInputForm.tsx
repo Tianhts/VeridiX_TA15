@@ -239,7 +239,9 @@ export default function NewsInputForm({ loading, ocrLoading, ocrError, blocked, 
     } else if (remainingChars > 0) {
         analyzeHint = `Tambahkan ${remainingChars} karakter lagi agar naskah dapat dianalisis.`;
     } else if (usesDocumentAnalysis) {
-        analyzeHint = "Hasil ditampilkan per segmen, dengan cakupan analisis untuk naskah Anda.";
+        analyzeHint = activeTab === "image"
+            ? "Segmen gambar yang berhasil dinilai masuk ke Riwayat Saya dan dapat diberi masukan."
+            : "Hasil analisis teks per segmen tersedia selama sesi analisis.";
     }
 
     return (

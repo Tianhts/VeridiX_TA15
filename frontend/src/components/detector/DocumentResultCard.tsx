@@ -1,10 +1,12 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { AlertCircle, FileText } from "lucide-react";
 import { AIAnalysisLoading } from "@/components/shared/AIAnalysisIcon";
 import DisclaimerBanner from "@/components/detector/DisclaimerBanner";
+import FeedbackModal from "@/components/detector/FeedbackModal";
 import LimeHighlighter from "@/components/detector/LimeHighlighter";
+import { apiClient } from "@/lib/apiClient";
 import { DEFAULT_SETTINGS, SETTINGS_KEY, readUserSettings } from "@/lib/userSettings";
 import type { ExplanationData } from "@/types/detector";
 import type { DocumentAnalysisResult, DocumentSegment, DocumentStatus } from "@/types/document-analysis";
@@ -49,12 +51,27 @@ function seedAgreement(votes: string | null): string | null {
     return `${Math.max(hoaxVotes, total - hoaxVotes)}/${total}`;
 }
 
+function savedDetectionId(segment: DocumentSegment): string | null {
+    const id = segment.detection_id;
+    return (segment.status === "dinilai" || segment.status === "ambigu") &&
+        typeof id === "string" && id.trim() ? id : null;
+}
+
+interface SegmentFeedbackTarget {
+    result: DocumentAnalysisResult;
+    detectionId: string;
+    label: string | null;
+    token: string;
+}
+
 interface Props {
     result: DocumentAnalysisResult | null;
     explanations?: Partial<Record<number, ExplanationData>>;
     explanationLoadingFor?: number | null;
     explanationError?: { startChar: number; message: string } | null;
     onRequestExplanation?: (segment: DocumentSegment) => void;
+    canAct?: boolean;
+    onFeedbackSubmitted?: () => void | Promise<void>;
 }
 
 interface SegmentExplanationProps {
@@ -126,8 +143,12 @@ function SegmentExplanation({ segment, explanation, loadingFor, error, onRequest
 
 export default function DocumentResultCard({
     result, explanations, explanationLoadingFor = null, explanationError, onRequestExplanation,
+    canAct = false, onFeedbackSubmitted,
 }: Props) {
     const [viewSettings, setViewSettings] = useState(DEFAULT_SETTINGS);
+    const [feedback, setFeedback] = useState<SegmentFeedbackTarget | null>(null);
+    const [feedbackSuccess, setFeedbackSuccess] = useState<Pick<SegmentFeedbackTarget, "result" | "detectionId"> | null>(null);
+    const feedbackRef = useRef<SegmentFeedbackTarget | null>(null);
 
     useEffect(() => {
         if (typeof window === "undefined") return;
@@ -144,11 +165,25 @@ export default function DocumentResultCard({
         };
     }, []);
 
+    useEffect(() => {
+        setFeedback(null);
+        setFeedbackSuccess(null);
+        return () => { feedbackRef.current = null; };
+    }, [result, canAct]);
+
     if (!result) return null;
+    const activeFeedback = canAct && feedback?.result === result ? feedback : null;
+    const savedCount = result.segments.filter(savedDetectionId).length;
     const status = documentStatus[result.status];
     const latency = result.latency_seconds;
     const duration = typeof latency === "number" && Number.isFinite(latency) && latency >= 0
         ? latency.toLocaleString("id-ID", { maximumFractionDigits: 3 }) : null;
+
+    function closeFeedback(target: SegmentFeedbackTarget) {
+        if (feedbackRef.current !== target) return;
+        feedbackRef.current = null;
+        setFeedback(null);
+    }
 
     return (
         <section aria-labelledby="document-result-title"
@@ -185,6 +220,7 @@ export default function DocumentResultCard({
                         {result.segments.map((segment, index) => {
                             const badge = segmentBadge(segment);
                             const agreement = seedAgreement(segment.votes_hoax);
+                            const id = savedDetectionId(segment);
                             return (
                                 <li key={segment.start_char}>
                                     <details className="rounded-xl border border-slate-200 bg-slate-50">
@@ -214,6 +250,27 @@ export default function DocumentResultCard({
                                                 onRequest={onRequestExplanation}
                                                 viewSettings={viewSettings}
                                             />
+                                            {canAct && id && (
+                                                <div className="space-y-2">
+                                                    {feedbackSuccess?.result === result && feedbackSuccess.detectionId === id && (
+                                                        <p role="status" className="text-xs font-medium text-emerald-800">Masukan segmen telah dikirim.</p>
+                                                    )}
+                                                    <button
+                                                        type="button"
+                                                        onClick={() => {
+                                                            const token = localStorage.getItem("token");
+                                                            if (!token) return;
+                                                            const target = { result, detectionId: id, label: segment.label, token };
+                                                            feedbackRef.current = target;
+                                                            setFeedback(target);
+                                                            setFeedbackSuccess(null);
+                                                        }}
+                                                        className="rounded-xl border border-rose-200/70 bg-rose-50 px-3 py-1.5 text-xs font-semibold text-rose-700 transition hover:bg-rose-100"
+                                                    >
+                                                        Beri masukan segmen
+                                                    </button>
+                                                </div>
+                                            )}
                                         </div>
                                     </details>
                                 </li>
@@ -222,7 +279,39 @@ export default function DocumentResultCard({
                     </ol>
                 )}
                 <DisclaimerBanner />
-                <p className="text-xs text-slate-600">Hasil analisis naskah tersedia selama halaman terbuka.</p>
+                <p className="text-xs text-slate-600">
+                    {savedCount > 0
+                        ? `${savedCount.toLocaleString("id-ID")} segmen tersimpan di Riwayat Saya. Ringkasan naskah tersedia selama halaman terbuka.`
+                        : "Hasil analisis naskah tersedia selama halaman terbuka."}
+                </p>
+                {activeFeedback && (
+                    <FeedbackModal
+                        key={activeFeedback.detectionId}
+                        onClose={() => closeFeedback(activeFeedback)}
+                        onSubmit={async (claim, note) => {
+                            const isCurrent = () => feedbackRef.current === activeFeedback &&
+                                localStorage.getItem("token") === activeFeedback.token;
+                            if (!isCurrent()) return;
+                            const response = await apiClient.post<{ status: string; data?: { detection_id?: string } }>("/api/v1/feedback", {
+                                detection_id: activeFeedback.detectionId,
+                                is_agreed: claim === activeFeedback.label,
+                                claimed_label: claim,
+                                user_notes: note.trim() || null,
+                            }, { headers: { Authorization: `Bearer ${activeFeedback.token}` } });
+                            if (!isCurrent()) return;
+                            if (response.data?.status !== "success" || response.data?.data?.detection_id !== activeFeedback.detectionId) {
+                                throw new Error("Pengiriman umpan balik belum dikonfirmasi server.");
+                            }
+                            closeFeedback(activeFeedback);
+                            setFeedbackSuccess({ result: activeFeedback.result, detectionId: activeFeedback.detectionId });
+                            try {
+                                await onFeedbackSubmitted?.();
+                            } catch {
+                                // Masukan sudah tersimpan saat permintaan profil berikutnya gagal.
+                            }
+                        }}
+                    />
+                )}
             </div>
         </section>
     );

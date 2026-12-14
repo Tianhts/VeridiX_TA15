@@ -28,7 +28,7 @@ function formatCount(value: number | null | undefined) {
 }
 
 export default function AdminDashboardPage() {
-    const { stats, trends, trendError, recentLogs, threshold, loading, logsError, error, reload } = useAdminDashboard();
+    const { stats, trends, trendError, recentLogs, threshold, loading, logsError, error, reload } = useAdminDashboard(true);
     const formattedThreshold = threshold?.toLocaleString("id-ID", {
         minimumFractionDigits: 2,
         maximumFractionDigits: 20,

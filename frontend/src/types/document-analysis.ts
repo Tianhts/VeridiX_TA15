@@ -6,7 +6,9 @@ export interface DocumentPage {
     text: string | null;
 }
 
-export type DocumentAnalysisRequest = { text: string; pages?: never } | { pages: DocumentPage[]; text?: never };
+export type DocumentAnalysisRequest =
+    | { text: string; pages?: never; save_image_segments?: never }
+    | { pages: DocumentPage[]; text?: never; save_image_segments?: boolean };
 
 const documentStatuses = ["lengkap", "parsial", "gagal", "ditolak"] as const;
 const segmentStatuses = ["dinilai", "ambigu", "ditolak", "gagal", "belum_dinilai"] as const;
@@ -27,6 +29,7 @@ export interface DocumentSegment {
     reason: string | null;
     page_numbers: number[];
     explanation_token?: string | null;
+    detection_id?: string | null;
 }
 
 export interface DocumentAnalysisResult {
@@ -95,6 +98,7 @@ export function isUsableDocumentResult(value: unknown, request: DocumentAnalysis
     });
     let expectedWord = 1;
     let analyzed = 0;
+    const savedIds = new Set<string>();
     for (const segment of value.segments) {
         if (!isRecord(segment) || !segmentStatuses.some(status => status === segment.status) ||
             segment.start_word !== expectedWord || !isCount(segment.end_word) ||
@@ -108,12 +112,20 @@ export function isUsableDocumentResult(value: unknown, request: DocumentAnalysis
         const expectedPages = pageSpans.filter(page => page.start < end && page.end > start)
             .map(page => page.number);
         const token = segment.explanation_token;
+        const detectionId = segment.detection_id;
+        const scored = segment.status === "dinilai" || segment.status === "ambigu";
+        if (detectionId != null) {
+            if (!request.save_image_segments || !scored || typeof detectionId !== "string" ||
+                !/^[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12}$/i.test(detectionId) ||
+                savedIds.has(detectionId.toLowerCase())) return false;
+            savedIds.add(detectionId.toLowerCase());
+        } else if (request.save_image_segments && scored) return false;
         if (!matchesNumbers(segment.page_numbers, expectedPages) ||
             expectedPages.some((page, index) => index > 0 && page !== expectedPages[index - 1] + 1) ||
             (segment.token_count !== null && !isCount(segment.token_count)) ||
             (token != null && !isMessage(token))) return false;
 
-        if (segment.status === "dinilai" || segment.status === "ambigu") {
+        if (scored) {
             const label = segment.status === "ambigu" ? segment.label === "PERLU VERIFIKASI (SEED TIDAK SEPAKAT)"
                 : segment.label === "BERPOLA HOAKS" || segment.label === "TIDAK BERPOLA HOAKS";
             if (!label || wordCount > DOCUMENT_SEGMENT_WORD_LIMIT || !isCount(segment.token_count) ||

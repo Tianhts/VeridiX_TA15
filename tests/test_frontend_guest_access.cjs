@@ -406,11 +406,57 @@ test('home submits the entire document and the confirmed photo text through the 
     await form.onAnalyze(edited, 'IMAGE', 'https://images.example.test/photo.png', true);
     await form.onAnalyzePages(pages);
     assert.deepEqual(JSON.parse(JSON.stringify(calls.documents)), [
-        { text: longText }, { pages: [pages[0]] }, { pages },
+        { text: longText }, { pages: [pages[0]], save_image_segments: true }, { pages, save_image_segments: true },
     ]);
     assert.equal(calls.detections, 0);
     assert.equal(calls.reloads, 0);
     assert.equal(calls.profileRefreshes, 0);
+});
+
+test('saved image segments refresh the profile and history, while session-only text does not', async () => {
+    const auth = { user: { id: 'image-owner', role: 'USER' }, ready: true };
+    const { form, calls } = home(auth, { detectDocument: async request => ({
+        segments: [{ detection_id: request.save_image_segments ? '759807fd-6c72-4af2-bd54-3b277193a8a0' : null }],
+    }) });
+    const text = 'DPR dan pemerintah membahas anggaran bantuan sosial untuk masyarakat.';
+    await form.onAnalyze(text, 'TEXT', null, true);
+    assert.equal(calls.reloads, 0);
+    assert.equal(calls.profileRefreshes, 0);
+    await form.onAnalyze(text, 'IMAGE', null, true);
+    await form.onAnalyzePages([{ page_number: 1, text }, { page_number: 2, text: null }]);
+    assert.equal(calls.reloads, 2);
+    assert.equal(calls.profileRefreshes, 2);
+});
+
+test('image document responses require distinct saved IDs for every scored segment', () => {
+    const { isUsableDocumentResult } = load('types/document-analysis.ts');
+    const text = 'DPR hadir';
+    const request = { pages: [{ page_number: 1, text }], save_image_segments: true };
+    const segment = {
+        start_char: 0, end_char: text.length, start_word: 1, end_word: 2,
+        text, token_count: 4, status: 'dinilai', label: 'BERPOLA HOAKS', votes_hoax: '3/3',
+        page_numbers: [1], reason: null, detection_id: '759807fd-6c72-4af2-bd54-3b277193a8a0',
+    };
+    const result = {
+        status: 'lengkap', total_words: 2, analyzed_words: 2, missing_pages: [], segments: [segment], reason: null,
+    };
+    assert.equal(isUsableDocumentResult(result, request), true);
+    for (const detection_id of [null, 'not-an-id', undefined]) {
+        assert.equal(isUsableDocumentResult({ ...result, segments: [{ ...segment, detection_id }] }, request), false);
+    }
+    assert.equal(isUsableDocumentResult(result, { pages: request.pages }), false);
+
+    const doubled = {
+        ...request, pages: [...request.pages, { page_number: 2, text }],
+    };
+    const second = {
+        ...segment, start_word: 3, end_word: 4, start_char: text.length + 2,
+        end_char: text.length * 2 + 2, page_numbers: [2],
+    };
+    const doubleResult = { ...result, total_words: 4, analyzed_words: 4, segments: [segment, second] };
+    assert.equal(isUsableDocumentResult(doubleResult, doubled), false);
+    second.detection_id = 'b089cf44-ae44-42e0-a730-4d118a82223a';
+    assert.equal(isUsableDocumentResult(doubleResult, doubled), true);
 });
 
 test('home connects the active segment explanation and retains the existing analysis loader', async () => {
@@ -454,6 +500,46 @@ test('document coverage card explains a missing page even when every submitted w
     assert.match(html, /Kata 1–3/);
     assert.match(html, /KPU membuka penghitungan/);
     assert.match(html, /Suara hoaks 3\/3/);
+});
+
+test('feedback for a saved image segment confirms the same history ID before refreshing', async () => {
+    const detectionId = '759807fd-6c72-4af2-bd54-3b277193a8a0';
+    const segment = { start_char: 0, start_word: 1, end_word: 2, text: 'DPR hadir', page_numbers: [1],
+        status: 'ambigu', label: 'PERLU VERIFIKASI (SEED TIDAK SEPAKAT)', votes_hoax: '2/3', reason: null };
+    const result = { status: 'lengkap', total_words: 2, analyzed_words: 2, missing_pages: [], segments: [segment] };
+    const requests = [];
+    let refreshed = 0;
+    let responseId = 'unexpected-id';
+    let hooks;
+    const target = { current: null };
+    const Card = load('components/detector/DocumentResultCard.tsx', {
+        react: {
+            useState: value => hooks.useState(value), useEffect: callback => hooks.useEffect(callback), useRef: () => target,
+        },
+        '@/components/detector/FeedbackModal': { default: 'Modal' },
+        '@/lib/apiClient': { apiClient: { post: async (url, body, config) => {
+            requests.push({ url, body, config });
+            return { data: { status: 'success', data: { detection_id: responseId } } };
+        } } },
+    }, { localStorage: { getItem: () => 'fixture-token' } }).default;
+    function nodes(data, input = []) {
+        hooks = reactHooks(input);
+        return [...elements(Card({ result: data, canAct: true, onFeedbackSubmitted: () => { refreshed++; } }))];
+    }
+    assert.equal(nodes(result).some(node => node.props.children === 'Beri masukan segmen'), false);
+    const saved = { ...result, segments: [{ ...segment, detection_id: detectionId }] };
+    nodes(saved).find(node => node.props.children === 'Beri masukan segmen').props.onClick();
+    const modal = nodes(saved, [, target.current]).find(node => node.type === 'Modal');
+    await assert.rejects(modal.props.onSubmit('BERPOLA HOAKS', '  Catatan uji  '), /belum dikonfirmasi/);
+    assert.equal(refreshed, 0);
+    responseId = detectionId;
+    await modal.props.onSubmit('BERPOLA HOAKS', '  Catatan uji  ');
+    assert.equal(refreshed, 1);
+    assert.equal(requests.at(-1).url, '/api/v1/feedback');
+    assert.equal(requests.at(-1).config.headers.Authorization, 'Bearer fixture-token');
+    assert.deepEqual({ ...requests.at(-1).body }, {
+        detection_id: detectionId, is_agreed: false, claimed_label: 'BERPOLA HOAKS', user_notes: 'Catatan uji',
+    });
 });
 
 test('document result uses signed LIME weights from the explained segment and preserves all decisions', () => {

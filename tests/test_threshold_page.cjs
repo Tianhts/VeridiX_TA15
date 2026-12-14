@@ -23,6 +23,17 @@ function pageHarness(get, relativePath = 'app/admin/threshold/page.tsx', exportN
     let updates = 0;
     const requests = [];
     const writes = [];
+    const intervals = new Map();
+    let nextInterval = 0;
+    const browserWindow = Object.assign(new EventTarget(), {
+        setInterval(callback, delay) {
+            const id = ++nextInterval;
+            intervals.set(id, { callback, delay });
+            return id;
+        },
+        clearInterval(id) { intervals.delete(id); },
+    });
+    const browserDocument = Object.assign(new EventTarget(), { visibilityState: 'visible' });
     const react = {
         createContext(value) {
             const context = { value };
@@ -87,6 +98,7 @@ function pageHarness(get, relativePath = 'app/admin/threshold/page.tsx', exportN
         const module = { exports: {} };
         vm.runInNewContext(outputText, {
             module, exports: module.exports, AbortController,
+            window: browserWindow, document: browserDocument,
             require(name) {
                 if (name === 'react') return react;
                 if (name === '@/lib/apiClient') return { apiClient };
@@ -105,6 +117,15 @@ function pageHarness(get, relativePath = 'app/admin/threshold/page.tsx', exportN
     return {
         requests, writes,
         get updates() { return updates; },
+        get intervalDelays() { return [...intervals.values()].map(interval => interval.delay); },
+        tick() {
+            for (const { callback } of intervals.values()) callback();
+        },
+        setVisibility(visibilityState) {
+            browserDocument.visibilityState = visibilityState;
+            browserDocument.dispatchEvent(new Event('visibilitychange'));
+        },
+        focus() { browserWindow.dispatchEvent(new Event('focus')); },
         render() {
             stateIndex = 0;
             effectIndex = 0;
@@ -300,6 +321,10 @@ test('admin hook starts with an unknown threshold and loads the actual value', a
     ]);
     harness.flushEffects();
     await settle();
+    assert.deepEqual(harness.intervalDelays, []);
+    harness.focus();
+    harness.setVisibility('visible');
+    harness.tick();
     assert.equal(harness.requests.length, 2);
     assert.equal(harness.writes.length, 0);
     harness.unmount();
@@ -380,6 +405,98 @@ test('dashboard displays measured totals, real account count and daily hoax bars
     const daily = [...elements(page)].find(node => node.props['aria-label'] === 'Deteksi berpola hoaks per hari');
     const barHeights = [...elements(daily)].flatMap(node => node.props.style?.height ?? []);
     assert.deepEqual(barHeights, ['0%', '50%', '0%', '100%', '0%', '0%', '50%']);
+    harness.unmount();
+});
+
+function chartResponse(hoaxCounts) {
+    const buckets = hoaxCounts.map((hoax, index) => {
+        const day = `2026-12-0${index + 1}`;
+        return { start_date: day, end_date: day, non_hoax: 0, hoax };
+    });
+    return { data: { status: 'success', data: {
+        detection_trends: { minggu: buckets, bulan: buckets, tahun: buckets },
+    } } };
+}
+
+test('dashboard refreshes both charts from the latest stats without overlapping or fetching logs again', async () => {
+    const statsUrl = '/api/v1/admin/stats';
+    let resolveRefresh;
+    let count = 0;
+    const harness = pageHarness(async url => {
+        if (url !== statsUrl) return { data: { status: 'success', data: [] } };
+        if (++count === 1) return chartResponse([1, 0]);
+        return new Promise(resolve => { resolveRefresh = resolve; });
+    }, 'app/admin/page.tsx');
+    const chart = page => [...elements(page)].find(node => node.type === 'chart').props;
+    const barHeights = page => {
+        const bars = [...elements(page)].find(node => node.props['aria-label'] === 'Deteksi berpola hoaks per hari');
+        return [...elements(bars)].flatMap(node => node.props.style?.height ?? []);
+    };
+
+    harness.render();
+    harness.flushEffects();
+    await settle();
+    assert.deepEqual(harness.intervalDelays, [15000]);
+    assert.deepEqual(barHeights(harness.render()), ['100%', '0%']);
+
+    harness.tick();
+    harness.tick();
+    harness.focus();
+    const pending = harness.render();
+    assert.equal(chart(pending).isLoading, false);
+    assert.deepEqual(chart(pending).data.minggu.map(bucket => bucket.hoax), [1, 0]);
+    assert.deepEqual(harness.requests.map(request => request.url), [statsUrl, '/api/v1/admin/logs/recent', statsUrl]);
+
+    resolveRefresh(chartResponse([1, 2]));
+    await settle();
+    const updated = harness.render();
+    assert.deepEqual(chart(updated).data.minggu.map(bucket => bucket.hoax), [1, 2]);
+    assert.deepEqual(barHeights(updated), ['50%', '100%']);
+
+    harness.tick();
+    const beforeUnmount = harness.updates;
+    harness.unmount();
+    assert.equal(harness.requests.at(-1).config.signal.aborted, true);
+    assert.deepEqual(harness.intervalDelays, []);
+    harness.setVisibility('visible');
+    harness.focus();
+    harness.tick();
+    resolveRefresh(chartResponse([1, 3]));
+    await settle();
+    assert.equal(harness.updates, beforeUnmount);
+    assert.equal(count, 3);
+});
+
+test('dashboard skips refresh while hidden and recovers the chart when the admin returns', async () => {
+    let fail = false;
+    const harness = pageHarness(async url => {
+        if (url !== '/api/v1/admin/stats') return { data: { status: 'success', data: [] } };
+        if (fail) throw new Error('Simulated network failure');
+        return chartResponse([1, 0]);
+    }, 'app/admin/page.tsx');
+    const chart = () => [...elements(harness.render())].find(node => node.type === 'chart').props;
+
+    harness.render();
+    harness.flushEffects();
+    await settle();
+    harness.setVisibility('hidden');
+    harness.focus();
+    harness.tick();
+    assert.equal(harness.requests.length, 2);
+
+    fail = true;
+    harness.setVisibility('visible');
+    await settle();
+    assert.equal(harness.requests.length, 3);
+    assert.match(chart().error, /Gagal memuat data statistik/);
+    assert.equal(chart().data, null);
+
+    fail = false;
+    harness.focus();
+    await settle();
+    assert.equal(harness.requests.length, 4);
+    assert.equal(chart().error, null);
+    assert.equal(chart().data.minggu[0].hoax, 1);
     harness.unmount();
 });
 

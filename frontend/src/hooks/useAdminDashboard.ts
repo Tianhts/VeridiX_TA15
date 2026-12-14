@@ -6,6 +6,7 @@ import { apiClient } from "@/lib/apiClient";
 import type { GlobalStats, AdminLogItem, DataTren, PeriodeTren } from "@/types/admin";
 
 const PERIODE_TREN: readonly PeriodeTren[] = ["minggu", "bulan", "tahun"];
+const TREND_REFRESH_INTERVAL_MS = 15_000;
 
 function isDateKey(value: unknown): value is string {
     if (typeof value !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(value)) return false;
@@ -69,7 +70,7 @@ function isDataTren(value: unknown): value is DataTren {
     });
 }
 
-export function useAdminDashboard() {
+export function useAdminDashboard(refreshTrends = false) {
     const [stats, setStats] = useState<GlobalStats | null>(null);
     const [recentLogs, setRecentLogs] = useState<AdminLogItem[]>([]);
     const [loading, setLoading] = useState(true);
@@ -77,15 +78,18 @@ export function useAdminDashboard() {
     const [logsError, setLogsError] = useState<string | null>(null);
     const request = useRef<AbortController | null>(null);
 
-    const fetchDashboardData = useCallback(async () => {
+    const fetchDashboardData = useCallback(async (background = false) => {
+        if (background && request.current) return;
         request.current?.abort();
         const controller = new AbortController();
         request.current = controller;
         const { signal } = controller;
-        setLoading(true);
-        setStats(null);
-        setError(null);
-        setLogsError(null);
+        if (!background) {
+            setLoading(true);
+            setStats(null);
+            setError(null);
+            setLogsError(null);
+        }
 
         async function loadStats() {
             try {
@@ -93,9 +97,12 @@ export function useAdminDashboard() {
                 if (signal.aborted) return;
                 const data = readStats(response.data);
                 setStats(data);
-                if (!data) setError("Format statistik dari server tidak valid.");
+                setError(data ? null : "Format statistik dari server tidak valid.");
             } catch (error) {
-                if (!signal.aborted) setError(errorMessage(error, "Gagal memuat data statistik dari server."));
+                if (!signal.aborted) {
+                    setStats(null);
+                    setError(errorMessage(error, "Gagal memuat data statistik dari server."));
+                }
             }
         }
 
@@ -118,14 +125,35 @@ export function useAdminDashboard() {
             }
         }
 
-        await Promise.all([loadStats(), loadLogs()]);
-        if (!signal.aborted) setLoading(false);
+        if (background) await loadStats();
+        else await Promise.all([loadStats(), loadLogs()]);
+        if (signal.aborted) return;
+        request.current = null;
+        if (!background) setLoading(false);
     }, []);
 
+    const reload = useCallback(() => fetchDashboardData(), [fetchDashboardData]);
     useEffect(() => {
-        void fetchDashboardData();
+        void reload();
         return () => request.current?.abort();
-    }, [fetchDashboardData]);
+    }, [reload]);
+
+    useEffect(() => {
+        if (!refreshTrends) return;
+
+        function refreshVisibleTrends() {
+            if (document.visibilityState === "visible") void fetchDashboardData(true);
+        }
+
+        const interval = window.setInterval(refreshVisibleTrends, TREND_REFRESH_INTERVAL_MS);
+        window.addEventListener("focus", refreshVisibleTrends);
+        document.addEventListener("visibilitychange", refreshVisibleTrends);
+        return () => {
+            window.clearInterval(interval);
+            window.removeEventListener("focus", refreshVisibleTrends);
+            document.removeEventListener("visibilitychange", refreshVisibleTrends);
+        };
+    }, [fetchDashboardData, refreshTrends]);
 
     const rawTrends = stats?.detection_trends;
     const trends = isDataTren(rawTrends) ? rawTrends : null;
@@ -140,6 +168,6 @@ export function useAdminDashboard() {
         loading,
         error,
         logsError,
-        reload: fetchDashboardData,
+        reload,
     };
 }

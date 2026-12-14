@@ -255,7 +255,7 @@ export default function TrendChart({
             )}
             {isi}
             <p className="mt-3 text-xs text-slate-500">
-                Hanya keputusan definitif yang dihitung. Hasil ambigu, ditolak, dan di luar domain tidak termasuk.
+                Setiap keputusan definitif yang tersimpan dihitung satu kali, termasuk keputusan per segmen OCR.
             </p>
         </section>
     );

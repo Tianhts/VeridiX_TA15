@@ -58,6 +58,7 @@ _document_lock = threading.Lock()
 _detection_jobs = DetectionJobs()
 _DOCUMENT_EXPLANATION_AUDIENCE = "veridix:document-explanation:v1"
 _DOCUMENT_EXPLANATION_TTL = timedelta(hours=1)
+_IMAGE_SEGMENT_NARRATIVE_PREFIX = "Segmen analisis gambar "
 _DOCUMENT_EXPLANATION_KEY = hmac.digest(
     SECRET_KEY.encode("utf-8"), _DOCUMENT_EXPLANATION_AUDIENCE.encode("ascii"), "sha256",
 )
@@ -217,7 +218,7 @@ def detect_document(
     current_user: User = Depends(get_current_user),
     background: bool = False,
 ):
-    """Analisis naskah eksperimental untuk sesi aktif."""
+    """Analisis naskah dengan penyimpanan opsional untuk segmen gambar yang dinilai."""
     response.headers["Cache-Control"] = "no-store"
     blocks, missing_pages = _document_blocks(payload)
     text = "\n\n".join(block["text"] for block in blocks)
@@ -225,14 +226,19 @@ def detect_document(
         raise HTTPException(status_code=413, detail=f"Naskah melebihi {MAX_CHARS} karakter. Bagi naskah menjadi beberapa pengiriman.")
 
     owner = JobOwner(current_user.id, current_user.token_version)
+    save_image_segments = payload.save_image_segments
+
+    def score() -> DocumentAnalysisResponse:
+        return _score_document(blocks, missing_pages, text, owner, save_image_segments=save_image_segments)
+
     if background:
         key = hashlib.sha256(payload.model_dump_json().encode("utf-8")).hexdigest()
-        job = _detection_jobs.submit(owner, ("document", key), lambda: _score_document(blocks, missing_pages, text, owner))
+        job = _detection_jobs.submit(owner, ("document", key), score)
         return _job_receipt(job)
-    return _score_document(blocks, missing_pages, text, owner)
+    return score()
 
 
-def _score_document(blocks, missing_pages, text, owner: JobOwner) -> DocumentAnalysisResponse:
+def _score_document(blocks, missing_pages, text, owner: JobOwner, *, save_image_segments: bool) -> DocumentAnalysisResponse:
     started = perf_counter()
     total_words = len(text.split())
     validation = validate_input_text(text)
@@ -260,6 +266,7 @@ def _score_document(blocks, missing_pages, text, owner: JobOwner) -> DocumentAna
         segments = [DocumentSegmentResult.model_validate(row) for row in rows]
         analyzed_words = _document_words_analyzed(text, blocks, segments)
         for segment in segments:
+            segment.detection_id = None
             if model_identity and segment.status in ("dinilai", "ambigu"):
                 segment.explanation_token = _document_explanation_token(owner, segment, model_identity)
     except Exception as exc:
@@ -277,11 +284,55 @@ def _score_document(blocks, missing_pages, text, owner: JobOwner) -> DocumentAna
     else:
         outcome = "lengkap"
         reason = None
-    return DocumentAnalysisResponse(
+    result = DocumentAnalysisResponse(
         status=outcome, total_words=total_words, analyzed_words=analyzed_words,
         missing_pages=missing_pages, segments=segments, reason=reason,
         sub_topik=sub_topik, latency_seconds=round(perf_counter() - started, 3),
     )
+    if save_image_segments and analyzed_words:
+        _save_image_segment_results(result, owner)
+    return result
+
+
+def _save_image_segment_results(result: DocumentAnalysisResponse, owner: JobOwner) -> None:
+    rows = []
+    created_at = datetime.now(timezone.utc)
+    for index, segment in enumerate(result.segments, start=1):
+        if segment.status not in ("dinilai", "ambigu"):
+            continue
+        try:
+            votes, seed_count = map(int, (segment.votes_hoax or "").split("/"))
+            if seed_count < 1 or not 0 <= votes <= seed_count:
+                raise ValueError("Jumlah suara di luar rentang.")
+        except ValueError:
+            raise HTTPException(status_code=500, detail="Keluaran voting segmen tidak valid.") from None
+
+        pages = ", ".join(map(str, segment.page_numbers))
+        row = PredictionLog(
+            id=uuid4(),
+            user_id=owner.user_id,
+            input_type="IMAGE",
+            input_text=segment.text,
+            is_political=True,
+            political_topic=result.sub_topik or "ALL",
+            process_status=segment.status,
+            pattern_label=segment.label,
+            agreement_ratio=max(votes, seed_count - votes) / seed_count,
+            latency_seconds=None,
+            narrative_text=(
+                f"{_IMAGE_SEGMENT_NARRATIVE_PREFIX}{index}. Halaman {pages}, "
+                f"kata {segment.start_word}–{segment.end_word}. Suara hoaks {segment.votes_hoax}."
+            ),
+            created_at=created_at,
+        )
+        rows.append((segment, row.id, row))
+
+    with SessionLocal() as db:
+        _require_job_owner(db, owner, lock=True)
+        db.add_all(row for _, _, row in rows)
+        db.commit()
+    for segment, detection_id, _ in rows:
+        segment.detection_id = detection_id
 
 
 @router.post("/document/explain", response_model=ExplanationResponse, responses={202: {"model": DetectionJobReceipt}})
@@ -498,6 +549,13 @@ def _explainable_claim(db: Session, detection_id: UUID, user_id: UUID) -> Predic
     if log is None:
         raise HTTPException(status_code=404, detail="Hasil deteksi tidak ditemukan.")
 
+    narrative = log.narrative_text
+    if isinstance(narrative, str) and narrative.startswith(_IMAGE_SEGMENT_NARRATIVE_PREFIX):
+        raise HTTPException(
+            status_code=409,
+            detail="Analisis kembali gambar asal untuk meminta penjelasan LIME pada segmen yang dinilai.",
+        )
+
     if str(log.process_status).lower() not in ("dinilai", "ambigu"):
         raise HTTPException(
             status_code=409,
@@ -527,14 +585,16 @@ def _compute_claim_lime(explain_fn, text: str) -> dict:
     return explanation
 
 
-def _require_job_owner(db: Session, owner: JobOwner):
-    active_user = db.query(User.id).filter(
+def _require_job_owner(db: Session, owner: JobOwner, *, lock: bool = False):
+    query = db.query(User.id).filter(
         User.id == owner.user_id,
         User.is_active.is_(True),
         User.token_version == owner.token_version,
-    ).first()
-    if active_user is None:
-        raise HTTPException(status_code=401, detail="Sesi penjelasan berakhir. Silakan masuk kembali.")
+    )
+    if lock:
+        query = query.with_for_update(of=User)
+    if query.first() is None:
+        raise HTTPException(status_code=401, detail="Sesi berakhir. Silakan masuk kembali.")
 
 
 def _explain_claim_in_background(detection_id: UUID, owner: JobOwner) -> str:
