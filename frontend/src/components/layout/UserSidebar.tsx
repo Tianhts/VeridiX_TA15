@@ -49,11 +49,17 @@ export default function UserSidebar({
     const isCollapsed = collapsed && !mobileOpen;
     const [query, setQuery] = useState("");
     const searchInputRef = useRef<HTMLInputElement>(null);
+    const mobileCloseRef = useRef<HTMLButtonElement>(null);
+
+    useEffect(() => {
+        if (mobileOpen) mobileCloseRef.current?.focus({ preventScroll: true });
+    }, [mobileOpen]);
 
     // Shortcut ⌘F / Ctrl+F -> buka sidebar (kalau lagi mengecil) & fokus ke search
     useEffect(() => {
         function handleKeyDown(e: KeyboardEvent) {
             if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "f") {
+                if (!mobileOpen && !window.matchMedia("(min-width: 48rem)").matches) return;
                 e.preventDefault();
                 setCollapsed(false);
                 setTimeout(() => searchInputRef.current?.focus(), 50);
@@ -61,7 +67,7 @@ export default function UserSidebar({
         }
         window.addEventListener("keydown", handleKeyDown);
         return () => window.removeEventListener("keydown", handleKeyDown);
-    }, []);
+    }, [mobileOpen, setCollapsed]);
 
     // Menu Utama — fitur inti deteksi hoaks untuk user
     const mainMenuItems: MenuItem[] = [
@@ -113,7 +119,7 @@ export default function UserSidebar({
                                 aria-label={item.label}
                                 aria-current={isActive ? "page" : undefined}
                                 title={isCollapsed ? item.label : undefined}
-                                className={`group relative flex min-h-9 items-center gap-2 rounded-lg text-[13px] font-medium transition-colors duration-200 outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-emerald-200 ${isCollapsed ? "justify-center p-2" : "justify-between px-2.5 py-2"
+                                className={`group relative flex min-h-9 items-center gap-2 rounded-lg text-[13px] font-medium transition-colors duration-200 outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-emerald-200 max-md:min-h-11 ${isCollapsed ? "justify-center p-2" : "justify-between px-2.5 py-2"
                                     } ${isActive
                                         ? "bg-gradient-to-r from-white/[0.07] via-emerald-300/[0.12] to-emerald-400/35 text-white ring-1 ring-white/10"
                                         : "text-emerald-50/65 hover:bg-white/[0.06] hover:text-white"
@@ -161,8 +167,11 @@ export default function UserSidebar({
 
     return (
         <aside
+            id="user-navigation"
+            role={mobileOpen ? "dialog" : undefined}
+            aria-modal={mobileOpen || undefined}
             aria-label="Navigasi pengguna"
-            className={`dashboard-sidebar dashboard-sidebar--user fixed inset-y-0 left-0 z-50 flex h-full min-h-0 w-64 max-w-[82vw] flex-col justify-between border-r border-white/10 px-2.5 py-3 text-emerald-100/70 select-none shrink-0 font-sans transition-[transform,width,border-color] duration-300 ease-in-out md:relative md:inset-auto md:z-20 md:max-w-none md:translate-x-0 md:px-2 ${mobileOpen ? "translate-x-0 shadow-2xl shadow-black/40" : "-translate-x-full"
+            className={`dashboard-sidebar dashboard-sidebar--user fixed inset-y-0 left-0 z-50 flex h-full min-h-0 w-64 max-w-[82vw] flex-col justify-between border-r border-white/10 px-2.5 py-3 text-emerald-100/70 select-none shrink-0 font-sans transition-[translate,width,border-color] duration-300 ease-in-out motion-reduce:transition-none md:visible md:relative md:inset-auto md:z-20 md:max-w-none md:translate-x-0 md:px-2 ${mobileOpen ? "translate-x-0 shadow-2xl shadow-black/40" : "invisible -translate-x-full"
                 } ${collapsed ? "md:w-16" : "md:w-56"}`}
         >
             {/* Latar: dasar hijau tua + glow lembut, lalu lapisan kaca blur di atasnya */}
@@ -204,9 +213,10 @@ export default function UserSidebar({
                     </div>
                     {onCloseMobile && (
                         <button
+                            ref={mobileCloseRef}
                             type="button"
                             onClick={onCloseMobile}
-                            className="inline-flex md:hidden p-1.5 rounded-lg border border-white/10 text-emerald-100/70 hover:text-white hover:bg-white/10 transition shrink-0 outline-none focus-visible:ring-2 focus-visible:ring-emerald-200"
+                            className="inline-flex size-11 items-center justify-center md:hidden rounded-lg border border-white/10 text-emerald-100/70 hover:text-white hover:bg-white/10 transition shrink-0 outline-none focus-visible:ring-2 focus-visible:ring-emerald-200"
                             title="Tutup navigasi"
                             aria-label="Tutup navigasi"
                         >
@@ -252,7 +262,7 @@ export default function UserSidebar({
                             onChange={(e) => setQuery(e.target.value)}
                             aria-label="Cari menu"
                             placeholder="Cari menu..."
-                            className="w-full h-9 bg-white/[0.04] text-xs text-white placeholder-emerald-100/40 pl-8 pr-12 rounded-lg border border-white/10 focus:border-emerald-300/50 focus:bg-white/[0.08] focus:outline-none transition"
+                            className="w-full h-9 bg-white/[0.04] text-xs text-white placeholder-emerald-100/40 pl-8 pr-12 rounded-lg border border-white/10 focus:border-emerald-300/50 focus:bg-white/[0.08] focus:outline-none transition max-md:h-11 max-md:text-base"
                         />
                         {query ? (
                             <button
@@ -312,7 +322,7 @@ export default function UserSidebar({
                             onCloseMobile?.();
                             onLogout?.();
                         }}
-                        className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg text-emerald-100/70 hover:text-white hover:bg-white/10 transition outline-none focus-visible:ring-2 focus-visible:ring-emerald-200"
+                        className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg text-emerald-100/70 hover:text-white hover:bg-white/10 transition outline-none focus-visible:ring-2 focus-visible:ring-emerald-200 max-md:size-11"
                         title={guest ? "Masuk ke Akun" : "Keluar"}
                         aria-label={guest ? "Masuk ke Akun" : "Keluar"}
                     >

@@ -60,15 +60,15 @@ export default function HeaderStats({
     ];
 
     return (
-        <div className="grid grid-cols-2 xl:grid-cols-4 gap-3 sm:gap-4">
+        <div className="grid grid-cols-2 xl:grid-cols-4 gap-2.5 md:gap-4">
             {stats.map((item, idx) => {
                 const Icon = item.icon;
                 return (
                     <div
                         key={idx}
-                        className="bg-white rounded-2xl border border-slate-200/80 p-3.5 sm:p-5 shadow-[0_1px_3px_rgba(0,0,0,0.03)] flex flex-col justify-between min-w-0"
+                        className="bg-white rounded-2xl border border-slate-200/80 p-3 md:p-5 shadow-[0_1px_3px_rgba(0,0,0,0.03)] flex flex-col justify-between min-w-0"
                     >
-                        <div className="flex items-start sm:items-center justify-between gap-2 mb-2.5 sm:mb-3">
+                        <div className="flex items-start sm:items-center justify-between gap-2 mb-1.5 md:mb-3">
                             <span className="text-[10px] sm:text-[11px] font-bold tracking-wider text-slate-400 uppercase leading-snug">
                                 {item.title}
                             </span>
@@ -80,7 +80,7 @@ export default function HeaderStats({
                             </div>
                         </div>
 
-                        <div className="flex flex-wrap items-baseline gap-1.5 sm:gap-2.5 my-1">
+                        <div className="flex flex-wrap items-baseline gap-1.5 sm:gap-2.5 my-0.5 md:my-1">
                             <span className="text-xl sm:text-2xl font-bold tracking-tight text-slate-800">
                                 {item.value}
                             </span>
@@ -97,7 +97,7 @@ export default function HeaderStats({
                             )}
                         </div>
 
-                        <div className="pt-2.5 mt-2.5 sm:pt-3 sm:mt-3 border-t border-slate-100 text-[11px] sm:text-xs text-slate-500">
+                        <div className="pt-1.5 mt-1.5 md:pt-3 md:mt-3 border-t border-slate-100 text-[11px] sm:text-xs text-slate-500">
                             <span className="truncate block max-w-full">{item.footerText}</span>
                         </div>
                     </div>

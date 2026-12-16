@@ -1,6 +1,7 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
+import UserMobileNav from "./UserMobileNav";
 import UserSidebar from "./UserSidebar";
 import UserTopbar from "./UserTopbar";
 import { DashboardFrame } from "./DashboardTheme";
@@ -25,9 +26,15 @@ export default function UserShell({
     const pathname = usePathname();
     const { user, isGuest, sessionRevision, sessionError, retrySession, logout } = useAuth();
     const [mobileSidebarOpen, setMobileSidebarOpen] = useState(false);
+    const mobileMenuTriggerRef = useRef<HTMLButtonElement>(null);
     const sessionResolved = isGuest || Boolean(user);
     const userName = user?.name?.trim() || user?.email;
     const handleAccountAction = isGuest ? () => router.push("/auth/login") : logout;
+    const closeMobileSidebar = useCallback(() => {
+        if (!mobileSidebarOpen) return;
+        setMobileSidebarOpen(false);
+        window.requestAnimationFrame(() => mobileMenuTriggerRef.current?.focus({ preventScroll: true }));
+    }, [mobileSidebarOpen]);
 
     useEffect(() => {
         setMobileSidebarOpen(false);
@@ -36,11 +43,19 @@ export default function UserShell({
     useEffect(() => {
         if (!mobileSidebarOpen) return;
         const handleKeyDown = (event: KeyboardEvent) => {
-            if (event.key === "Escape") setMobileSidebarOpen(false);
+            if (event.key === "Escape") closeMobileSidebar();
+        };
+        const desktop = window.matchMedia("(min-width: 48rem)");
+        const handleDesktop = (event: MediaQueryListEvent) => {
+            if (event.matches) setMobileSidebarOpen(false);
         };
         window.addEventListener("keydown", handleKeyDown);
-        return () => window.removeEventListener("keydown", handleKeyDown);
-    }, [mobileSidebarOpen]);
+        desktop.addEventListener("change", handleDesktop);
+        return () => {
+            window.removeEventListener("keydown", handleKeyDown);
+            desktop.removeEventListener("change", handleDesktop);
+        };
+    }, [mobileSidebarOpen, closeMobileSidebar]);
 
     return (
         // 1. Kunci layar total (100dvh di mobile agar bilah alamat browser tidak memotong bagian bawah)
@@ -50,7 +65,7 @@ export default function UserShell({
             {mobileSidebarOpen && (
                 <div
                     aria-hidden="true"
-                    onClick={() => setMobileSidebarOpen(false)}
+                    onClick={closeMobileSidebar}
                     className="fixed inset-0 z-40 bg-slate-950/50 backdrop-blur-xs md:hidden"
                 />
             )}
@@ -61,11 +76,11 @@ export default function UserShell({
                 userName={userName}
                 onLogout={handleAccountAction}
                 mobileOpen={mobileSidebarOpen}
-                onCloseMobile={() => setMobileSidebarOpen(false)}
+                onCloseMobile={closeMobileSidebar}
             />
 
             {/* 3. Kolom Kanan — "relative" supaya topbar overlay menempel di kolom ini */}
-            <div className="dashboard-content relative flex h-full min-w-0 flex-1 flex-col overflow-hidden">
+            <div inert={mobileSidebarOpen} className="dashboard-content relative flex h-full min-w-0 flex-1 flex-col overflow-hidden">
 
                 {/* TOPBAR KACA — menumpuk di atas konten agar blur terlihat */}
                 <UserTopbar
@@ -78,13 +93,12 @@ export default function UserShell({
                     userRole={user?.role}
                     guest={isGuest}
                     sessionError={Boolean(sessionError)}
-                    onToggleSidebar={() => setMobileSidebarOpen((prev) => !prev)}
                     onLogout={handleAccountAction}
                 />
 
                 {/* AREA KONTEN — pt menyesuaikan tinggi topbar mobile/desktop */}
-                <main className="flex min-h-0 flex-1 flex-col overflow-y-auto px-3.5 pb-6 pt-[80px] sm:px-6 sm:pt-[95px] lg:px-8">
-                    <div className="flex-1 space-y-5 sm:space-y-6">
+                <main className="flex min-h-0 flex-1 flex-col overflow-y-auto px-3.5 pb-5 pt-[76px] max-md:overscroll-contain sm:px-6 sm:pt-[85px] md:pb-6 md:pt-[95px] lg:px-8">
+                    <div className="flex-1 space-y-4 md:space-y-6">
                         {sessionError && (
                             <div role="alert" className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-amber-200 bg-amber-50 p-4 text-sm text-amber-900">
                                 <p>{sessionError}</p>
@@ -96,6 +110,12 @@ export default function UserShell({
                     {sessionResolved && <Footer guest={isGuest} />}
                 </main>
 
+                <UserMobileNav
+                    pathname={pathname}
+                    menuOpen={mobileSidebarOpen}
+                    menuTriggerRef={mobileMenuTriggerRef}
+                    onOpenMenu={() => setMobileSidebarOpen(true)}
+                />
             </div>
         </DashboardFrame>
     );

@@ -7,7 +7,6 @@ import UserNotifications from "./UserNotifications";
 import { DashboardThemeToggle } from "./DashboardTheme";
 import {
     ChevronDown,
-    Menu,
     UserCircle,
     Settings,
     LogOut,
@@ -22,7 +21,6 @@ interface UserTopbarProps {
     guest?: boolean;
     sessionError?: boolean;
     aiStatus?: "ready" | "syncing";
-    onToggleSidebar?: () => void;
     onLogout?: () => void;
     // true = topbar menumpuk di atas konten (parent harus `relative`, konten diberi pt-[95px]) supaya blur terlihat
     overlay?: boolean;
@@ -37,7 +35,6 @@ export default function UserTopbar({
     guest = false,
     sessionError = false,
     aiStatus = "ready",
-    onToggleSidebar,
     onLogout,
     overlay = false,
 }: UserTopbarProps) {
@@ -79,22 +76,11 @@ export default function UserTopbar({
             {/* Kilau kaca: terang di atas, memudar ke bawah */}
             <div className="pointer-events-none absolute inset-0 bg-gradient-to-b from-white/40 via-white/5 to-transparent" />
 
-            {/* Sisi Kiri: Tombol Menu Mobile + Pembatas + Judul Halaman */}
+            {/* Judul halaman */}
             <div className="relative flex min-w-0 items-center gap-2.5 sm:gap-4">
-                {onToggleSidebar && (
-                    <button
-                        type="button"
-                        onClick={onToggleSidebar}
-                        aria-label="Buka menu navigasi"
-                        title="Menu navigasi"
-                        className="inline-flex md:hidden h-9 w-9 shrink-0 items-center justify-center rounded-xl border border-white/60 bg-white/55 text-emerald-950 backdrop-blur-md transition hover:bg-white/80"
-                    >
-                        <Menu className="h-4.5 w-4.5" />
-                    </button>
-                )}
                 <span className="hidden md:block h-8 w-px bg-emerald-900/10 shrink-0" />
                 <div className="min-w-0 leading-tight">
-                    <h1 className="truncate text-xs sm:text-base font-extrabold tracking-wider uppercase text-emerald-950 italic">
+                    <h1 className="truncate text-[13px] sm:text-base font-extrabold tracking-wider uppercase text-emerald-950 italic">
                         {routeInfo.heading}
                     </h1>
                     {routeInfo.sub && (

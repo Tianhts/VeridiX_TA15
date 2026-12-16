@@ -266,7 +266,7 @@ export default function MultiImageOcrForm({
                                             <label htmlFor={`ocr-page-text-${page.id}`} className="flex items-center gap-2 text-xs font-semibold text-emerald-950"><Edit3 aria-hidden="true" className="h-4 w-4 text-emerald-700" />Periksa teks halaman {index + 1}</label>
                                             <textarea id={`ocr-page-text-${page.id}`} aria-label={`Teks halaman ${index + 1}`} value={page.text} rows={5} disabled={disabled}
                                                 onChange={(event) => updatePage(page.id, { text: event.currentTarget.value })}
-                                                className="block w-full resize-y rounded-xl border border-emerald-200 bg-white p-3 text-sm leading-7 text-slate-800 shadow-sm transition focus:border-emerald-500 focus:outline-none focus:ring-4 focus:ring-emerald-500/10 disabled:bg-slate-50" />
+                                                className="block w-full resize-y rounded-xl border border-emerald-200 bg-white p-3 text-base leading-7 text-slate-800 shadow-sm transition focus:border-emerald-500 focus:outline-none focus:ring-4 focus:ring-emerald-500/10 disabled:bg-slate-50 md:text-sm" />
                                             <div className="flex flex-wrap items-center justify-between gap-1 text-[11px] text-slate-500">
                                                 <span>{Array.from(page.text).length} karakter di editor</span>
                                                 <span>{page.text.trim() ? "Pastikan nama, angka, dan urutan sudah sesuai." : "Isi teks agar halaman dapat dianalisis."}</span>

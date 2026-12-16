@@ -21,6 +21,8 @@ import { isOcrImageType, OCR_MAX_BYTES, prepareCameraPhotoForOcr } from "@/lib/c
 import type { InputSourceType, OCRResponse } from "@/types/detector";
 import { DOCUMENT_SEGMENT_WORD_LIMIT, documentWordCount, type DocumentPage } from "@/types/document-analysis";
 
+const inputTabClass = "flex min-w-0 flex-1 flex-col items-center justify-center gap-1 rounded-xl px-1 py-2 text-center text-[11px] font-semibold transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500/40 max-md:min-h-12 max-md:leading-tight md:flex-none md:flex-row md:gap-2 md:whitespace-nowrap md:px-3.5 md:text-xs";
+
 interface NewsInputFormProps {
     loading: boolean;
     ocrLoading: boolean;
@@ -265,32 +267,34 @@ export default function NewsInputForm({ loading, ocrLoading, ocrError, blocked, 
 
                     {/* 1. TAB SELEKSI: TEKS LANGSUNG VS UPLOAD GAMBAR */}
                     <div className="flex flex-wrap items-center justify-between gap-2.5 border-b border-emerald-200/60 pb-4">
-                        <div role="tablist" className="flex w-full sm:w-auto flex-wrap gap-1.5 rounded-2xl border border-emerald-200/60 bg-emerald-100/50 p-1">
+                        <div role="tablist" aria-label="Jenis masukan berita" className="flex w-full flex-wrap gap-1.5 rounded-2xl border border-emerald-200/60 bg-emerald-100/50 p-1 md:w-auto">
                             <button
                                 type="button"
                                 role="tab"
                                 aria-selected={activeTab === "text"}
                                 onClick={() => selectTab("text")}
-                                className={`flex flex-1 sm:flex-none items-center justify-center gap-2 whitespace-nowrap rounded-xl px-3 py-2 sm:px-3.5 text-xs font-semibold transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500/40 ${activeTab === "text"
+                                className={`${inputTabClass} ${activeTab === "text"
                                     ? "bg-emerald-900 text-white shadow-sm"
                                     : "text-emerald-900/70 hover:bg-white/70 hover:text-emerald-950"
                                     }`}
                             >
                                 <FileText className="h-3.5 w-3.5 shrink-0" />
-                                Teks Langsung
+                                <span className="md:hidden">Teks</span>
+                                <span className="hidden md:inline">Teks Langsung</span>
                             </button>
                             <button
                                 type="button"
                                 role="tab"
                                 aria-selected={activeTab === "image"}
                                 onClick={() => selectTab("image")}
-                                className={`flex flex-1 sm:flex-none items-center justify-center gap-2 whitespace-nowrap rounded-xl px-3 py-2 sm:px-3.5 text-xs font-semibold transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500/40 ${activeTab === "image"
+                                className={`${inputTabClass} ${activeTab === "image"
                                     ? "bg-emerald-900 text-white shadow-sm"
                                     : "text-emerald-900/70 hover:bg-white/70 hover:text-emerald-950"
                                     }`}
                             >
                                 <ImageIcon className="h-3.5 w-3.5 shrink-0" />
-                                Unggah Gambar (OCR)
+                                <span className="md:hidden">Gambar</span>
+                                <span className="hidden md:inline">Unggah Gambar (OCR)</span>
                             </button>
                             {onAnalyzePages && (
                                 <button
@@ -298,13 +302,14 @@ export default function NewsInputForm({ loading, ocrLoading, ocrError, blocked, 
                                     role="tab"
                                     aria-selected={activeTab === "pages"}
                                     onClick={() => selectTab("pages")}
-                                    className={`flex flex-1 sm:flex-none items-center justify-center gap-2 whitespace-nowrap rounded-xl px-3 py-2 sm:px-3.5 text-xs font-semibold transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500/40 ${activeTab === "pages"
+                                    className={`${inputTabClass} ${activeTab === "pages"
                                         ? "bg-emerald-900 text-white shadow-sm"
                                         : "text-emerald-900/70 hover:bg-white/70 hover:text-emerald-950"
                                         }`}
                                 >
                                     <Images className="h-3.5 w-3.5 shrink-0" />
-                                    Beberapa Gambar (OCR)
+                                    <span className="md:hidden">Multi Gambar</span>
+                                    <span className="hidden md:inline">Beberapa Gambar (OCR)</span>
                                 </button>
                             )}
                         </div>
@@ -330,11 +335,12 @@ export default function NewsInputForm({ loading, ocrLoading, ocrError, blocked, 
                         {activeTab === "text" && (
                             <div className="space-y-3">
                                 <textarea
+                                    aria-label="Teks berita"
                                     rows={8}
                                     value={inputText}
                                     onChange={(e) => setInputText(e.target.value)}
                                     placeholder="Tempelkan teks artikel atau kutipan pernyataan berita di sini (minimal 30 karakter)..."
-                                    className="w-full resize-none rounded-2xl border border-emerald-200 bg-white p-4 text-xs leading-relaxed text-slate-800 shadow-sm transition placeholder:text-slate-400 focus:border-emerald-500 focus:outline-none focus:ring-4 focus:ring-emerald-500/10 sm:text-sm"
+                                    className="w-full resize-none rounded-2xl border border-emerald-200 bg-white p-4 text-base leading-relaxed text-slate-800 shadow-sm transition placeholder:text-slate-400 focus:border-emerald-500 focus:outline-none focus:ring-4 focus:ring-emerald-500/10 max-md:h-40 md:text-sm"
                                 />
 
                                 <div className="flex flex-wrap items-center justify-between gap-1 px-1 text-[11px] text-slate-500">
@@ -498,7 +504,7 @@ export default function NewsInputForm({ loading, ocrLoading, ocrError, blocked, 
                                                     onChange={(e) => setOcrText(e.target.value)}
                                                     placeholder="Hasil teks akan muncul di sini..."
                                                     disabled={readingImage || !ocrAccepted || loading || blocked}
-                                                    className="w-full resize-none rounded-xl border border-emerald-200 bg-white p-3 text-xs leading-relaxed text-slate-800 shadow-sm focus:border-emerald-500 focus:outline-none focus:ring-4 focus:ring-emerald-500/10 disabled:bg-slate-50"
+                                                    className="w-full resize-none rounded-xl border border-emerald-200 bg-white p-3 text-base leading-relaxed text-slate-800 shadow-sm focus:border-emerald-500 focus:outline-none focus:ring-4 focus:ring-emerald-500/10 disabled:bg-slate-50 md:text-xs"
                                                 />
                                             </div>
 
