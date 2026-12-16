@@ -80,7 +80,7 @@ export default function UserShell({
             />
 
             {/* 3. Kolom Kanan — "relative" supaya topbar overlay menempel di kolom ini */}
-            <div inert={mobileSidebarOpen} className="dashboard-content relative flex h-full min-w-0 flex-1 flex-col overflow-hidden">
+            <div inert={mobileSidebarOpen} className="dashboard-content user-dashboard relative flex h-full min-w-0 flex-1 flex-col overflow-hidden">
 
                 {/* TOPBAR KACA — menumpuk di atas konten agar blur terlihat */}
                 <UserTopbar
