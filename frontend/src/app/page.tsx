@@ -4,6 +4,7 @@ import { useEffect } from "react";
 import { useRouter } from "next/navigation";
 import { useAuth } from "@/hooks/useAuth";
 import { useDetection } from "@/hooks/useDetection";
+import { useGuestTrial } from "@/hooks/useGuestTrial";
 import type { InputSourceType } from "@/types/detector";
 import { DOCUMENT_SEGMENT_WORD_LIMIT, documentWordCount } from "@/types/document-analysis";
 import type { DocumentAnalysisRequest, DocumentPage } from "@/types/document-analysis";
@@ -17,13 +18,16 @@ import DocumentResultCard from "@/components/detector/DocumentResultCard";
 
 export default function Home() {
     const router = useRouter();
-    const { user, ready, isGuest, refreshUser } = useAuth();
+    const { user, ready, isGuest, sessionRevision, refreshUser } = useAuth();
     const isAdminUser = ready && user?.role === "ADMIN";
     const isRegularUser = ready && user?.role === "USER";
 
     const userId = user?.id ?? null;
     const analysisOwnerId = isRegularUser ? userId : null;
     const d = useDetection(analysisOwnerId);
+    const trial = useGuestTrial(isGuest ? sessionRevision : null);
+    const loading = isGuest ? trial.loading : d.loading;
+    const analysisError = isGuest ? trial.error : d.error;
 
     // Sesi berakhir atau pengguna berganti: bersihkan hasil dan permintaan aktif
     useEffect(() => {
@@ -38,13 +42,6 @@ export default function Home() {
         }
     }, [isAdminUser, router]);
 
-    const requireLogin = () => router.push("/auth/login");
-
-    const canAnalyze = () => {
-        if (isGuest) requireLogin();
-        return isRegularUser;
-    };
-
     const analyzeDocument = async (payload: DocumentAnalysisRequest) => {
         const result = await d.detectDocument(payload);
         if (result?.segments.some(segment => segment.detection_id)) await refreshUser();
@@ -56,8 +53,13 @@ export default function Home() {
         imageUrl?: string | null,
         forceDocument = false,
     ) => {
-        if (!canAnalyze()) return;
-        if (forceDocument || documentWordCount(text) > DOCUMENT_SEGMENT_WORD_LIMIT) {
+        const needsDocument = forceDocument || documentWordCount(text) > DOCUMENT_SEGMENT_WORD_LIMIT;
+        if (isGuest) {
+            if (source === "TEXT" && !needsDocument) await trial.analyze(text);
+            return;
+        }
+        if (!isRegularUser) return;
+        if (needsDocument) {
             await analyzeDocument(source === "IMAGE"
                 ? { pages: [{ page_number: 1, text }], save_image_segments: true }
                 : { text });
@@ -68,7 +70,7 @@ export default function Home() {
     };
 
     const analyzePages = async (pages: DocumentPage[]) => {
-        if (canAnalyze()) await analyzeDocument({ pages, save_image_segments: true });
+        if (isRegularUser) await analyzeDocument({ pages, save_image_segments: true });
     };
 
     // Tahan render UserShell hanya saat dialihkan ke /admin
@@ -84,15 +86,15 @@ export default function Home() {
 
     return (
         <UserShell>
-            {isGuest && <GuestBanner />}
+            {isGuest && <GuestBanner remaining={trial.remaining} quotaError={trial.quotaError} onRetry={trial.retryQuota} />}
 
             {/* 4 Kartu Metrik Ringkasan */}
-            {(isGuest || isRegularUser) && (
+            {isRegularUser && (
                 <HeaderStats
                     totalDetections={user?.total_detections ?? 0}
                     hoaxCount={user?.total_hoaxes ?? null}
                     feedbackCount={user?.total_feedbacks ?? 0}
-                    isGuest={isGuest}
+                    isGuest={false}
                 />
             )}
 
@@ -101,19 +103,18 @@ export default function Home() {
                 <div className="space-y-3 xl:sticky xl:top-24 xl:self-start">
                     <NewsInputForm
                         key={userId ?? "guest"}
-                        loading={d.loading}
+                        loading={loading}
                         ocrLoading={d.ocrLoading}
                         blocked={!isGuest && !isRegularUser}
-                        loginRequired={isGuest}
-                        onRequireLogin={requireLogin}
+                        trialRemaining={isGuest ? trial.remaining : undefined}
                         onAnalyze={analyze}
-                        onAnalyzePages={analyzePages}
+                        onAnalyzePages={isRegularUser ? analyzePages : undefined}
                         onExtractImage={d.extractTextFromImage}
                         ocrError={d.ocrError}
                     />
-                    {d.error && <p role="alert" className="text-sm text-rose-600">{d.error}</p>}
+                    {analysisError && <p role="alert" className="text-sm text-rose-600">{analysisError}</p>}
                 </div>
-                {d.analysisMode === "document" && !d.loading ? (
+                {isRegularUser && d.analysisMode === "document" && !d.loading ? (
                     <DocumentResultCard
                         result={d.documentResult}
                         explanations={d.documentExplanations}
@@ -125,9 +126,9 @@ export default function Home() {
                     />
                 ) : (
                     <VerdictCard
-                        result={d.result}
-                        loading={d.loading}
-                        onRequestExplanation={d.requestExplanation}
+                        result={isGuest ? trial.result : d.result}
+                        loading={loading}
+                        onRequestExplanation={isRegularUser ? d.requestExplanation : undefined}
                         limeLoading={d.limeLoading}
                         limeError={d.limeError}
                         canAct={isRegularUser}

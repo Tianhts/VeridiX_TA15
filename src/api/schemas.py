@@ -87,8 +87,7 @@ class OCRResponse(BaseModel):
     message: str
     data: OCRResultData
 
-class DetectionResultData(BaseModel):
-    id: UUID
+class ClaimResultData(BaseModel):
     input_text: str
     input_type: str
     image_url: Optional[str] = None
@@ -108,6 +107,9 @@ class DetectionResultData(BaseModel):
     explanation: Optional[Dict[str, Any]] = None
     narrative_text: Optional[str] = None
     created_at: Optional[datetime] = None
+
+class DetectionResultData(ClaimResultData):
+    id: UUID
 
 class DetectionResponse(BaseModel):
     status: str
@@ -312,6 +314,11 @@ class AdminDashboardStats(BaseModel):
 class AdminDashboardStatsResponse(BaseModel):
     status: Literal["success"]
     data: AdminDashboardStats
+
+
+class AdminGuestTrialSummary(BaseModel):
+    total_completed: int = Field(ge=0)
+    recent_completed_at: list[AwareDatetime]
 
 
 class ManagedUserItem(BaseModel):

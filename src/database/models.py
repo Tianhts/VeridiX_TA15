@@ -2,7 +2,7 @@ import uuid
 from datetime import datetime, timezone
 from sqlalchemy import (
     Column, String, Boolean, Text, Float, DateTime, ForeignKey, 
-    UniqueConstraint, Integer
+    CheckConstraint, UniqueConstraint, Integer
 )
 from sqlalchemy.dialects.postgresql import UUID, JSONB, ENUM
 from sqlalchemy.orm import relationship
@@ -89,6 +89,30 @@ class PredictionLog(Base):
 
     user = relationship("User", back_populates="detections")
     feedbacks = relationship("UserFeedback", back_populates="detection", cascade="all, delete-orphan")
+
+
+class GuestTrialSession(Base):
+    __tablename__ = "guest_trial_sessions"
+
+    id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    credential_hash = Column(String(64), unique=True, nullable=False)
+    expires_at = Column(DateTime(timezone=True), nullable=False)
+
+
+class GuestTrialAttempt(Base):
+    __tablename__ = "guest_trial_attempts"
+    __table_args__ = (
+        UniqueConstraint("session_id", "request_id", name="uq_guest_trial_request"),
+        CheckConstraint("status IN ('pending', 'completed', 'failed')", name="ck_guest_trial_status"),
+        CheckConstraint("(status = 'completed') = (completed_at IS NOT NULL)", name="ck_guest_trial_completed_at"),
+    )
+
+    id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    session_id = Column(UUID(as_uuid=True), ForeignKey("guest_trial_sessions.id", ondelete="CASCADE"), nullable=False)
+    request_id = Column(UUID(as_uuid=True), nullable=False)
+    status = Column(String(10), nullable=False)
+    created_at = Column(DateTime(timezone=True), nullable=False)
+    completed_at = Column(DateTime(timezone=True), nullable=True, index=True)
 
 
 class UserFeedback(Base):

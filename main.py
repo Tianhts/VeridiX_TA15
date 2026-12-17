@@ -16,7 +16,7 @@ from src.database.models import Base, User
 from src.core.security import hash_password
 
 # Import modul rute (termasuk user_routes)
-from src.api.routes import detection_routes, auth_routes, feedback_routes, admin_routes, user_routes
+from src.api.routes import detection_routes, auth_routes, feedback_routes, admin_routes, trial_routes, user_routes
 
 logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger("VERIDIX-API")
@@ -123,6 +123,7 @@ async def database_error_response(request: Request, exc: SQLAlchemyError):
 app.include_router(auth_routes.router, prefix=settings.API_V1_STR)
 app.include_router(user_routes.router, prefix=settings.API_V1_STR)
 app.include_router(detection_routes.router, prefix=settings.API_V1_STR)
+app.include_router(trial_routes.router, prefix=settings.API_V1_STR)
 app.include_router(feedback_routes.router, prefix=settings.API_V1_STR)
 app.include_router(admin_routes.router, prefix=settings.API_V1_STR)
 

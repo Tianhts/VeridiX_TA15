@@ -85,6 +85,7 @@ export interface DetectionResult {
     message?: string;
     data: {
         id?: string;
+        trial_id?: string;
         input_text?: string;
         input_type?: "TEXT" | "IMAGE";
         image_url?: string | null;
@@ -112,11 +113,10 @@ export interface DetectionResult {
     };
 }
 
-export function isUsableDetectionResponse(value: unknown): value is DetectionResult & { data: { id: string } } {
+function isDetectionOutcome(value: unknown): value is DetectionResult {
     if (!value || typeof value !== "object" || Array.isArray(value)) return false;
     const { status, message, data } = value as Partial<DetectionResult>;
     if (!data || typeof data !== "object" || Array.isArray(data) ||
-        typeof data.id !== "string" || !data.id.trim() || data.id !== data.id.trim() ||
         typeof data.is_political !== "boolean" ||
         (message !== undefined && typeof message !== "string")) return false;
 
@@ -127,6 +127,18 @@ export function isUsableDetectionResponse(value: unknown): value is DetectionRes
     if (status !== "success") return false;
     if (process_status === "ambigu") return pattern_label === "PERLU VERIFIKASI (SEED TIDAK SEPAKAT)";
     return process_status === "dinilai" && (pattern_label === "BERPOLA HOAKS" || pattern_label === "TIDAK BERPOLA HOAKS");
+}
+
+export function isUsableDetectionResponse(value: unknown): value is DetectionResult & { data: { id: string } } {
+    return isDetectionOutcome(value) && typeof value.data.id === "string" &&
+        value.data.id.length > 0 && value.data.id === value.data.id.trim();
+}
+
+export function isUsableTrialResponse(value: unknown): value is DetectionResult {
+    if (!isDetectionOutcome(value)) return false;
+    const { id, trial_id, input_type } = value.data;
+    return id === undefined && input_type === "TEXT" && typeof trial_id === "string" &&
+        /^[a-f\d]{8}-[a-f\d]{4}-[a-f\d]{4}-[a-f\d]{4}-[a-f\d]{12}$/i.test(trial_id);
 }
 
 export interface HistoryItem {

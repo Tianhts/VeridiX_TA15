@@ -16,6 +16,7 @@ from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
 
 from src.api.schemas import (
+    ClaimResultData,
     TextDetectionRequest,
     DetectionResponse,
     DetectionResultData,
@@ -409,22 +410,13 @@ def _explain_document_segment(text, claims, *, wait_for_lock: bool = False) -> E
 # =====================================================================
 # JALUR A: DETEKSI TEKS (KLASIFIKASI CEPAT, TANPA LIME)
 # =====================================================================
-@router.post("/text", response_model=DetectionResponse)
-def detect_text(
-    payload: TextDetectionRequest,
-    db: Session = Depends(get_db),
-    current_user: User = Depends(get_current_user)
-):
-    raw_text = payload.text.strip()
-
-    # 1. Validasi Batas Minimal Karakter
+def evaluate_claim(raw_text: str, source: str, image_url: str | None = None) -> tuple[str, str, ClaimResultData]:
     if len(raw_text) < 30:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="Naskah berita terlalu pendek (minimal 30 karakter)."
         )
 
-    # 2. Guardrail Politik
     is_political, guardrail_topic, entities = check_political_domain(raw_text)
     if not is_political:
         raise HTTPException(
@@ -432,26 +424,16 @@ def detect_text(
             detail="Naskah di luar jangkauan. Sistem dikhususkan untuk verifikasi isu sosial-politik Indonesia."
         )
 
-    # 3. Inferensi AI (tanpa LIME; penjelasan diminta lewat endpoint /explain)
     try:
         result = _classify_without_lime(raw_text)
-    except Exception as exc:
-        db.rollback()
-        logger.error("Inferensi gagal (%s)", type(exc).__name__)
-        raise HTTPException(
-            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail="Terjadi kesalahan pada mesin AI. Silakan coba lagi."
-        ) from None
-
+    except Exception as error:
+        logger.error("Inferensi gagal (%s)", type(error).__name__)
+        raise HTTPException(500, "Terjadi kesalahan pada mesin AI. Silakan coba lagi.") from None
     try:
         validate_claim_result(result)
     except (ValueError, OverflowError):
-        db.rollback()
         logger.error("Keluaran mesin AI tidak memenuhi kontrak deteksi teks")
-        raise HTTPException(
-            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail="Terjadi kesalahan pada mesin AI. Silakan coba lagi."
-        ) from None
+        raise HTTPException(500, "Terjadi kesalahan pada mesin AI. Silakan coba lagi.") from None
 
     process_status = result["status"]
     model_ran = process_status in ("dinilai", "ambigu")
@@ -468,51 +450,64 @@ def detect_text(
     else:
         resp_message = "Analisis selesai."
 
-    log_entry = PredictionLog(
-        user_id=current_user.id,
+    data = ClaimResultData(
         input_text=raw_text,
-        input_type=payload.input_type,
-        image_url=payload.image_url,
+        input_type=source,
+        image_url=image_url,
         is_political=True,
         political_topic=sub_topik or guardrail_topic or "ALL",
-        detected_entities=entities if entities else result.get("detected_entities", []),
+        detected_entities=entities or result.get("detected_entities") or [],
         process_status=process_status,
         pattern_label=result.get("label") if model_ran else None,
         agreement_ratio=result.get("agreement_ratio"),
         latency_seconds=result["latency_seconds"],
-        lime_explanation=result.get("lime_explanation") or result.get("explanation"),
+        explanation=result.get("lime_explanation") or result.get("explanation"),
         narrative_text=result.get("narrative_text"),
+        votes_hoax=result.get("votes_hoax"),
+        seed_decisions=result.get("seed_decisions"),
+        sub_topik=sub_topik,
+        reason=reason,
+        terpotong=terpotong,
+        teks_dinilai=result.get("teks_dinilai"),
     )
+    return resp_status, resp_message, data
 
-    db.add(log_entry)
-    db.flush()
+
+@router.post("/text", response_model=DetectionResponse)
+def detect_text(
+    payload: TextDetectionRequest,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user)
+):
     try:
+        resp_status, resp_message, data = evaluate_claim(payload.text.strip(), payload.input_type, payload.image_url)
+        log_entry = PredictionLog(
+            user_id=current_user.id,
+            input_text=data.input_text,
+            input_type=data.input_type,
+            image_url=data.image_url,
+            is_political=data.is_political,
+            political_topic=data.political_topic,
+            detected_entities=data.detected_entities,
+            process_status=data.process_status,
+            pattern_label=data.pattern_label,
+            agreement_ratio=data.agreement_ratio,
+            latency_seconds=data.latency_seconds,
+            lime_explanation=data.explanation,
+            narrative_text=data.narrative_text,
+        )
+        db.add(log_entry)
+        db.flush()
         response = DetectionResponse(
             status=resp_status,
             message=resp_message,
-            data=DetectionResultData(
-                id=log_entry.id,
-                input_text=log_entry.input_text,
-                input_type=log_entry.input_type,
-                image_url=log_entry.image_url,
-                process_status=log_entry.process_status,
-                pattern_label=log_entry.pattern_label,
-                agreement_ratio=log_entry.agreement_ratio,
-                latency_seconds=log_entry.latency_seconds,
-                is_political=log_entry.is_political,
-                political_topic=log_entry.political_topic,
-                detected_entities=log_entry.detected_entities or [],
-                votes_hoax=result.get("votes_hoax"),
-                seed_decisions=result.get("seed_decisions"),
-                sub_topik=sub_topik,
-                reason=reason,
-                terpotong=terpotong,
-                teks_dinilai=result.get("teks_dinilai"),
-                explanation=log_entry.lime_explanation,
-                narrative_text=log_entry.narrative_text,
-                created_at=log_entry.created_at,
-            ),
+            data=DetectionResultData(id=log_entry.id, **data.model_dump(exclude={"created_at"}),
+                                     created_at=log_entry.created_at),
         )
+    except HTTPException as error:
+        if error.status_code >= 500:
+            db.rollback()
+        raise
     except ValidationError:
         db.rollback()
         logger.error("Respons deteksi teks tidak memenuhi kontrak API")

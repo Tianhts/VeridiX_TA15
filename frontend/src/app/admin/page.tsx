@@ -1,6 +1,7 @@
 "use client";
 
 import TrendChart from "@/components/admin/TrendChart";
+import GuestTrialSummary from "@/components/admin/GuestTrialSummary";
 import { useAdminDashboard } from "@/hooks/useAdminDashboard";
 import {
     ShieldAlert,
@@ -207,6 +208,8 @@ export default function AdminDashboardPage() {
             </div>
 
             <TrendChart data={trends} isLoading={loadingMetrics} error={error || trendError} />
+
+            <GuestTrialSummary />
 
             {/* 4. TABEL LOG */}
             <div className={`${CARD} overflow-hidden`}>

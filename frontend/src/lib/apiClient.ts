@@ -1,6 +1,7 @@
 import axios from "axios";
 
 const API_BASE_URL = process.env.NEXT_PUBLIC_API_URL || "http://127.0.0.1:8000";
+const USE_LOCAL_TRIAL_PROXY = /^http:\/\/(?:127\.0\.0\.1|localhost):8000\/?$/.test(API_BASE_URL);
 
 export const apiClient = axios.create({
     baseURL: API_BASE_URL,
@@ -33,6 +34,10 @@ function requestEndpoint(url: unknown): string | null {
     }
 }
 
+function isGuestTrialEndpoint(path: string | null) {
+    return path === "/api/v1/trial/session" || path === "/api/v1/trial/text";
+}
+
 // 1. REQUEST INTERCEPTOR (Ganti blok baris ~33–43)
 const PUBLIC_AUTH_PATHS = [
     "/auth/login",
@@ -44,10 +49,15 @@ const PUBLIC_AUTH_PATHS = [
 apiClient.interceptors.request.use(
     (config) => {
         const url = config.url || "";
+        const isGuestTrial = isGuestTrialEndpoint(requestEndpoint(url));
+        if (isGuestTrial && USE_LOCAL_TRIAL_PROXY) {
+            // Pakai proxy Next agar cookie tamu mengikuti origin browser lokal.
+            config.baseURL = "/";
+        }
         // Endpoint publik tidak perlu membawa JWT lama; /auth/google/link & /challenge tetap boleh bawa token
         const isPublicAuth =
             PUBLIC_AUTH_PATHS.some((p) => url.includes(p)) ||
-            url.endsWith("/auth/google");
+            url.endsWith("/auth/google") || isGuestTrial;
 
         if (typeof window !== "undefined" && !isPublicAuth) {
             const token = localStorage.getItem("token");
@@ -116,10 +126,13 @@ apiClient.interceptors.response.use(
                 (diagnostic.method === "GET" && diagnostic.endpoint === "/api/v1/users/notifications") ||
                 (diagnostic.method === "PATCH" && diagnostic.endpoint === "/api/v1/users/notifications/read");
             const isAdminReportRequest = diagnostic.method === "GET" && diagnostic.endpoint === "/api/v1/admin/reports/export";
-            const isAdminStatsRequest = diagnostic.method === "GET" && diagnostic.endpoint === "/api/v1/admin/stats";
+            const isAdminStatsRequest = diagnostic.method === "GET" &&
+                (diagnostic.endpoint === "/api/v1/admin/stats" || diagnostic.endpoint === "/api/v1/admin/trials");
+            const isGuestTrialRequest = diagnostic.method === "POST" && isGuestTrialEndpoint(diagnostic.endpoint);
             const isSessionCheck = diagnostic.method === "GET" && diagnostic.endpoint === "/api/v1/auth/me";
-            const handledServiceFailure = ((isOcrRequest || isAdminNotificationRequest || isUserNotificationRequest || isAdminReportRequest || isAdminStatsRequest || isSessionCheck || isModelJobStart || isModelJobPoll) &&
+            const handledServiceFailure = ((isOcrRequest || isAdminNotificationRequest || isUserNotificationRequest || isAdminReportRequest || isAdminStatsRequest || isGuestTrialRequest || isSessionCheck || isModelJobStart || isModelJobPoll) &&
                 ((status >= 500 && status <= 599) || getApiConnectionMessage(error) !== null)) ||
+                (isGuestTrialRequest && (status === 409 || status === 429)) ||
                 (isLimeRequest && status === 503) ||
                 (isModelJobPoll && status === 404) ||
                 (isAdminReportRequest && (status === 403 || status === 404));

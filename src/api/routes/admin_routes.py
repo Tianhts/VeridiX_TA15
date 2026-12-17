@@ -8,7 +8,7 @@ from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from typing import Literal, Optional
 
 from src.database.session import get_db
-from src.database.models import AdminFeedbackRead, PredictionLog, UserFeedback, User
+from src.database.models import AdminFeedbackRead, GuestTrialAttempt, PredictionLog, UserFeedback, User
 from src.core.auth_deps import require_admin
 from src.api.routes.user_routes import ChangePasswordRequest, change_password
 from src.api.schemas import (
@@ -16,6 +16,7 @@ from src.api.schemas import (
     AdminDashboardStatsResponse,
     AdminDetectionTrendPoint,
     AdminFeedbackNotification,
+    AdminGuestTrialSummary,
     AdminModelRules,
     AdminModelRulesResponse,
     AdminNotificationsData,
@@ -298,9 +299,28 @@ def list_feedbacks(
         "data": data
     }
 
-def _notification_time(value: datetime) -> datetime:
+def _utc_time(value: datetime) -> datetime:
     # Nilai lama dan SQLite dapat mengembalikan timestamp UTC tanpa zona.
     return value.astimezone(timezone.utc) if value.tzinfo else value.replace(tzinfo=timezone.utc)
+
+
+@router.get("/trials", response_model=AdminGuestTrialSummary)
+def get_admin_guest_trials(
+    response: Response,
+    db: Session = Depends(get_db),
+    admin_user: User = Depends(require_admin),
+):
+    response.headers["Cache-Control"] = "private, no-store"
+    rows = db.execute(
+        select(GuestTrialAttempt.completed_at, func.count().over().label("total_completed"))
+        .where(GuestTrialAttempt.status == "completed")
+        .order_by(GuestTrialAttempt.completed_at.desc(), GuestTrialAttempt.id.desc())
+        .limit(5)
+    ).all()
+    return AdminGuestTrialSummary(
+        total_completed=rows[0].total_completed if rows else 0,
+        recent_completed_at=[_utc_time(row.completed_at) for row in rows],
+    )
 
 
 @router.get("/notifications", response_model=AdminNotificationsResponse)
@@ -332,8 +352,8 @@ def list_admin_notifications(
             AdminFeedbackNotification(
                 feedback_id=row.id,
                 author_name=row.full_name,
-                created_at=_notification_time(row.created_at),
-                read_at=_notification_time(row.read_at) if row.read_at is not None else None,
+                created_at=_utc_time(row.created_at),
+                read_at=_utc_time(row.read_at) if row.read_at is not None else None,
             )
             for row in rows
         ],
