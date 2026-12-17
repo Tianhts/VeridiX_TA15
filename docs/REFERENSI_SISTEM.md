@@ -236,7 +236,7 @@ Header menampilkan **Memeriksa sesi…** saat identitas belum diketahui. Browser
 
 ### 2.7 Uji coba teks tanpa akun
 
-Tamu mendapat tiga hasil analisis teks langsung hingga 60 kata selama masa sesi browser 30 hari. Backend mengenali sesi melalui cookie HttpOnly dan menyimpan hash kredensial di `guest_trial_sessions`. Kuota tetap terpakai saat halaman dimuat ulang atau pengguna berganti halaman. Browser lain atau penghapusan cookie dapat memulai sesi baru.
+Tamu mendapat tiga hasil analisis teks langsung hingga 60 kata selama masa sesi browser 30 hari. Backend mengenali sesi melalui cookie HttpOnly dan menyimpan hash kredensial di `guest_trial_sessions`. Frontend lokal memakai proxy `/api` pada origin yang sama. Pada HTTPS, aktifkan `COOKIE_SECURE=true`. Kuota tetap terpakai saat halaman dimuat ulang atau pengguna berganti halaman. Browser lain atau penghapusan cookie dapat memulai sesi baru.
 
 Server mencadangkan slot sebelum inferensi dan memakai `request_id` untuk mengenali pengiriman ulang. Hasil `dinilai` atau `ambigu` mengurangi kuota satu kali. Penolakan input serta kegagalan layanan melepaskan slot. Admin membaca jumlah percobaan selesai dan waktu aktivitas dari `guest_trial_attempts`. Tabel menyimpan metadata percobaan. Teks dan hasil lengkap ditampilkan pada respons analisis. Analisis akun, grafik, ekspor, riwayat, dan masukan tetap bersumber dari tabel akun dan deteksi yang ada. OCR, naskah panjang, penyimpanan riwayat, dan masukan tersedia setelah login.
 
