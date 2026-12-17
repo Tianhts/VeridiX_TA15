@@ -112,6 +112,8 @@ Rujukan implementasi yang dibaca:
 | --- | --- | --- |
 | Ekstraksi gambar | `POST /api/v1/detect/image` | Autentikasi, unggahan, dan respons OCR; mekanisme penyimpanan gambar perlu diperiksa. |
 | Analisis teks/editor OCR | `POST /api/v1/detect/text` | Format body, sumber `TEXT`/`IMAGE`, dan hasil validasi. |
+| Kuota percobaan tamu | `POST /api/v1/trial/session` | Membuat atau membaca sesi browser dan mengembalikan `limit` serta `remaining`. |
+| Analisis teks tamu | `POST /api/v1/trial/text` | Sesi tamu, `request_id`, teks hingga 60 kata, hasil model, dan kuota terkini. |
 | Analisis naskah | `POST /api/v1/detect/document` | Satu naskah teks atau teks dari maksimal empat halaman. `save_image_segments: true` dengan `pages` menyimpan segmen gambar yang dinilai, termasuk hasil ambigu, dan mengembalikan `detection_id` per segmen tersimpan. Lihat [panduan teks panjang](PANDUAN_TEKS_PANJANG_DAN_MULTI_GAMBAR.md). |
 | Penjelasan segmen naskah | `POST /api/v1/detect/document/explain` | Menerima teks segmen dan izin sementara yang diterbitkan saat segmen berhasil dinilai. Akun, versi sesi, teks, dan model diverifikasi sebelum LIME dihitung. |
 | Penjelasan LIME | `POST /api/v1/detect/{id}/explain` | Pemilik dan kelayakan hasil; pencocokan versi lengkap masih merupakan target integritas. |
@@ -127,6 +129,7 @@ Rujukan implementasi yang dibaca:
 | Notifikasi tinjauan pengguna | `GET /api/v1/users/notifications` | Ambil hasil tinjauan terbaru dari feedback milik akun aktif. Maksimal 20 entri dengan yang belum dibaca tampil lebih dulu. `unread_count` mencakup seluruh hasil tinjauan milik akun tersebut yang belum dibaca. |
 | Tandai notifikasi pengguna dibaca | `PATCH /api/v1/users/notifications/read` | Terima satu sampai 20 pasangan `feedback_id` dan `reviewed_at`. Simpan penanda untuk versi tinjauan aktif yang cocok dan dimiliki akun, lalu kembalikan HTTP 204. |
 | Metrik dan tren dashboard admin | `GET /api/v1/admin/stats` | Khusus admin. Memuat total deteksi, jumlah hari ini, jumlah akun pengguna aktif, feedback, latensi analisis, dan seri deteksi. `active_threshold` memakai sumber aturan yang sama dengan inferensi. |
+| Aktivitas uji coba tamu | `GET /api/v1/admin/trials` | Khusus admin. Menghitung percobaan selesai dan menampilkan aktivitas terakhir berdasarkan kode sesi. |
 | Ekspor laporan admin | `GET /api/v1/admin/reports/export` | Khusus admin. Parameter `period` menerima `today`, `7days`, `30days`, atau `all`. Parameter `format` menerima `csv` atau `pdf`. Respons berupa lampiran rekap agregat. |
 | Aturan keputusan model | `GET /api/v1/admin/threshold` | Khusus admin. Menyajikan identitas model, ambang dan pembanding, daftar seed, aturan voting, dan hasil setiap jumlah suara. |
 | Rute lama perubahan ambang | `PUT /api/v1/admin/threshold` | Khusus admin. Permintaan valid menerima HTTP 501. Catatan pengaturan dan histori lama tidak dibaca atau ditulis oleh rute ambang. |
@@ -230,6 +233,14 @@ Tautan **Lupa kata sandi saat ini?** membuka alur pemulihan yang sudah ada. Peng
 Kartu **Deteksi Berpola Hoaks** membaca `total_hoaxes` dari profil sesi. API menghitung baris `prediction_logs` milik akun terautentikasi yang berstatus `dinilai` dan berlabel `BERPOLA HOAKS`, termasuk label lama `HOAKS` dan `HOAX`. Hitungan `0` berarti kueri berhasil dan tidak menemukan hasil yang memenuhi kriteria. Nilai `null` berarti agregat belum tersedia. Dashboard memuat ulang profil setelah deteksi klaim tersimpan.
 
 Header menampilkan **Memeriksa sesi…** saat identitas belum diketahui. Browser menampilkan **Mode Tamu** ketika token tidak ada atau ditolak dengan HTTP 401. Kegagalan verifikasi awal menampilkan pesan dan aksi **Coba lagi** dengan token tetap tersimpan. Logout menghapus token dan cookie sesi, lalu membuka beranda. Perubahan token di tab lain dan pemulihan halaman dari cache navigasi browser memicu sinkronisasi sesi.
+
+### 2.7 Uji coba teks tanpa akun
+
+Tamu mendapat tiga hasil analisis teks langsung hingga 60 kata selama masa sesi browser 30 hari. Backend mengenali sesi melalui cookie HttpOnly dan menyimpan hash kredensial di `guest_trial_sessions`. Kuota tetap terpakai saat halaman dimuat ulang atau pengguna berganti halaman. Browser lain atau penghapusan cookie dapat memulai sesi baru.
+
+Server mencadangkan slot sebelum inferensi dan memakai `request_id` untuk mengenali pengiriman ulang. Hasil `dinilai` atau `ambigu` mengurangi kuota satu kali. Penolakan input serta kegagalan layanan melepaskan slot. Admin membaca jumlah percobaan selesai dan waktu aktivitas dari `guest_trial_attempts`. Tabel menyimpan metadata percobaan. Teks dan hasil lengkap ditampilkan pada respons analisis. Analisis akun, grafik, ekspor, riwayat, dan masukan tetap bersumber dari tabel akun dan deteksi yang ada. OCR, naskah panjang, penyimpanan riwayat, dan masukan tersedia setelah login.
+
+Untuk PostgreSQL atau Supabase yang sudah berjalan, terapkan [migrasi uji coba tamu](../scripts/sql/004_guest_trials.sql) sebelum membuka fitur. Migrasi menambah kedua tabel dan mengaktifkan RLS. Pada SQLite pengembangan, pembuatan skema dari model ORM menambah tabel tersebut.
 
 ## 3. Relasi data dan kepemilikan
 
