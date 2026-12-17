@@ -105,6 +105,7 @@ function pageHarness(get, relativePath = 'app/admin/threshold/page.tsx', exportN
                 if (name === '@/components/layout/AdminModelRulesProvider') return load(rulesProviderPath);
                 if (name === '@/hooks/useAdminDashboard') return load('hooks/useAdminDashboard.ts');
                 if (name === '@/components/admin/TrendChart') return { default: 'chart' };
+                if (name === '@/components/admin/GuestTrialSummary') return load('components/admin/GuestTrialSummary.tsx');
                 if (name === '@/components/shared/NavigationLink') return { default: 'a' };
                 return frontendRequire(name);
             },
@@ -374,6 +375,35 @@ function dashboardPage(stats, logs = []) {
         data: { status: 'success', data: url === '/api/v1/admin/stats' ? stats : logs },
     }), 'app/admin/page.tsx');
 }
+
+test('guest trial panel shows real counts and anonymous activity and can retry', async () => {
+    let payload = { total_completed: 0, recent_completed_at: [] };
+    const harness = pageHarness(async () => ({ data: payload }), 'components/admin/GuestTrialSummary.tsx');
+    const refresh = async () => {
+        [...elements(harness.render())].find(node => node.type === 'button').props.onClick();
+        harness.render();
+        harness.flushEffects();
+        await settle();
+    };
+    harness.render();
+    harness.flushEffects();
+    await settle();
+    assert.match(text(harness.render()), /0\s+analisis selesai/);
+    assert.equal(harness.requests[0].url, '/api/v1/admin/trials');
+
+    payload = { total_completed: 1, recent_completed_at: ['2026-12-17T06:00:00Z'] };
+    await refresh();
+    assert.match(text(harness.render()), /1\s+analisis selesai/);
+    const rows = [...elements(harness.render())].filter(node => node.type === 'li');
+    assert.equal(rows.length, 1);
+    assert.match(text(rows[0]), /^Tamu\s+.*13[.:]00\s+WIB$/);
+
+    payload = { total_completed: 2, recent_completed_at: [] };
+    await refresh();
+    assert.match(text(harness.render()), /Data uji coba tamu belum tersedia/);
+    assert.doesNotMatch(text(harness.render()), /0\s+analisis selesai/);
+    harness.unmount();
+});
 
 test('dashboard displays measured totals, real account count and daily hoax bars', async () => {
     const week = [0, 1, 0, 2, 0, 0, 1].map((hoax, index) => {

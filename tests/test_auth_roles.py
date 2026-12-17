@@ -2,7 +2,7 @@
 
 import os
 import unittest
-from datetime import timedelta
+from datetime import datetime, timedelta, timezone
 from unittest.mock import patch
 from uuid import uuid4
 
@@ -21,7 +21,7 @@ with patch.dict(os.environ, {
 }):
     from src.api.routes import admin_routes, auth_routes, user_routes
     from src.core.security import create_access_token, hash_password
-    from src.database.models import Base, PredictionLog, User
+    from src.database.models import Base, GuestTrialAttempt, GuestTrialSession, PredictionLog, User
     from src.database.session import get_db
 
 
@@ -147,12 +147,45 @@ class TestLoginRoles(unittest.TestCase):
         self.assertEqual(response.status_code, 200)
 
     def test_user_cannot_access_admin_dashboard(self):
-        response = self.client.get("/api/v1/admin/stats", headers=self.login("USER"))
-        self.assertEqual(response.status_code, 403)
+        headers = self.login("USER")
+        for path in ("/api/v1/admin/stats", "/api/v1/admin/trials"):
+            self.assertEqual(self.client.get(path, headers=headers).status_code, 403)
 
     def test_guest_cannot_access_profile_or_admin(self):
-        for path in ("/api/v1/auth/me", "/api/v1/users/profile", "/api/v1/admin/stats"):
+        for path in ("/api/v1/auth/me", "/api/v1/users/profile", "/api/v1/admin/stats", "/api/v1/admin/trials"):
             self.assertEqual(self.client.get(path).status_code, 401)
+
+    def test_admin_guest_trials_show_only_completed_attempt_times(self):
+        path = "/api/v1/admin/trials"
+        admin = self.login("ADMIN")
+        self.assertEqual(self.client.get(path, headers=admin).json(), {"total_completed": 0, "recent_completed_at": []})
+
+        now = datetime.now(timezone.utc)
+        guest_ids = [uuid4(), uuid4(), uuid4()]
+        with self.session_factory() as db:
+            for index, guest_id in enumerate(guest_ids):
+                db.add(GuestTrialSession(id=guest_id, credential_hash=str(index) * 64, expires_at=now + timedelta(days=1)))
+            db.flush()
+            for index in range(6):
+                completed_at = now - timedelta(minutes=6 - index)
+                db.add(GuestTrialAttempt(
+                    session_id=guest_ids[index // 3], request_id=uuid4(), status="completed",
+                    created_at=completed_at - timedelta(seconds=1), completed_at=completed_at,
+                ))
+            db.add(GuestTrialAttempt(session_id=guest_ids[2], request_id=uuid4(), status="pending", created_at=now))
+            db.add(PredictionLog(user_id=self.ids["USER"], input_text="Deteksi akun untuk uji"))
+            db.commit()
+
+        response = self.client.get(path, headers=admin)
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.headers["cache-control"], "private, no-store")
+        self.assertEqual(set(response.json()), {"total_completed", "recent_completed_at"})
+        self.assertEqual(response.json()["total_completed"], 6)
+        self.assertEqual(
+            [datetime.fromisoformat(time) for time in response.json()["recent_completed_at"]],
+            [now - timedelta(minutes=offset) for offset in range(1, 6)],
+        )
+        self.assertEqual(self.client.get("/api/v1/admin/stats", headers=admin).json()["data"]["total_detections"], 1)
 
     def test_wrong_password_cannot_login(self):
         for role in ("ADMIN", "USER"):
