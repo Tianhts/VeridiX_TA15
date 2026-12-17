@@ -129,7 +129,7 @@ Rujukan implementasi yang dibaca:
 | Notifikasi tinjauan pengguna | `GET /api/v1/users/notifications` | Ambil hasil tinjauan terbaru dari feedback milik akun aktif. Maksimal 20 entri dengan yang belum dibaca tampil lebih dulu. `unread_count` mencakup seluruh hasil tinjauan milik akun tersebut yang belum dibaca. |
 | Tandai notifikasi pengguna dibaca | `PATCH /api/v1/users/notifications/read` | Terima satu sampai 20 pasangan `feedback_id` dan `reviewed_at`. Simpan penanda untuk versi tinjauan aktif yang cocok dan dimiliki akun, lalu kembalikan HTTP 204. |
 | Metrik dan tren dashboard admin | `GET /api/v1/admin/stats` | Khusus admin. Memuat total deteksi, jumlah hari ini, jumlah akun pengguna aktif, feedback, latensi analisis, dan seri deteksi. `active_threshold` memakai sumber aturan yang sama dengan inferensi. |
-| Aktivitas uji coba tamu | `GET /api/v1/admin/trials` | Khusus admin. Menghitung percobaan selesai dan menampilkan aktivitas terakhir berdasarkan kode sesi. |
+| Aktivitas uji coba tamu | `GET /api/v1/admin/trials` | Khusus admin. Memuat jumlah percobaan selesai dan waktu lima aktivitas terbaru dengan label Tamu. |
 | Ekspor laporan admin | `GET /api/v1/admin/reports/export` | Khusus admin. Parameter `period` menerima `today`, `7days`, `30days`, atau `all`. Parameter `format` menerima `csv` atau `pdf`. Respons berupa lampiran rekap agregat. |
 | Aturan keputusan model | `GET /api/v1/admin/threshold` | Khusus admin. Menyajikan identitas model, ambang dan pembanding, daftar seed, aturan voting, dan hasil setiap jumlah suara. |
 | Rute lama perubahan ambang | `PUT /api/v1/admin/threshold` | Khusus admin. Permintaan valid menerima HTTP 501. Catatan pengaturan dan histori lama tidak dibaca atau ditulis oleh rute ambang. |
@@ -236,7 +236,7 @@ Header menampilkan **Memeriksa sesi…** saat identitas belum diketahui. Browser
 
 ### 2.7 Uji coba teks tanpa akun
 
-Tamu mendapat tiga hasil analisis teks langsung hingga 60 kata selama masa sesi browser 30 hari. Backend mengenali sesi melalui cookie HttpOnly dan menyimpan hash kredensial di `guest_trial_sessions`. Frontend lokal memakai proxy `/api` pada origin yang sama. Pada HTTPS, aktifkan `COOKIE_SECURE=true`. Kuota tetap terpakai saat halaman dimuat ulang atau pengguna berganti halaman. Browser lain atau penghapusan cookie dapat memulai sesi baru.
+Tamu dapat langsung menganalisis teks hingga 60 kata dari beranda. Backend memberi tiga hasil per sesi browser 30 hari. Hasil ketiga tetap tampil dan tindakan **Masuk** atau **Daftar** muncul untuk melanjutkan. Backend mengenali sesi melalui cookie HttpOnly dan menyimpan hash kredensial di `guest_trial_sessions`. Frontend lokal memakai proxy `/api` pada origin yang sama. Pada HTTPS, aktifkan `COOKIE_SECURE=true`. Kuota tetap terpakai saat halaman dimuat ulang atau pengguna berganti halaman. Browser lain atau penghapusan cookie dapat memulai sesi baru.
 
 Server mencadangkan slot sebelum inferensi dan memakai `request_id` untuk mengenali pengiriman ulang. Hasil `dinilai` atau `ambigu` mengurangi kuota satu kali. Penolakan input serta kegagalan layanan melepaskan slot. Admin membaca jumlah percobaan selesai dan waktu aktivitas dari `guest_trial_attempts`. Tabel menyimpan metadata percobaan. Teks dan hasil lengkap ditampilkan pada respons analisis. Analisis akun, grafik, ekspor, riwayat, dan masukan tetap bersumber dari tabel akun dan deteksi yang ada. OCR, naskah panjang, penyimpanan riwayat, dan masukan tersedia setelah login.
 
