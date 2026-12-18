@@ -34,7 +34,8 @@ function openSession() {
     };
     // Use one cookie bootstrap across mounts, and across tabs when Web Locks is available.
     const locks = typeof navigator === "undefined" ? undefined : navigator.locks;
-    openingSession ??= (locks ? locks.request("veridix-guest-session", request) : request())
+    const requestWithLock = async () => locks ? await locks.request("veridix-guest-session", request) : request();
+    openingSession ??= requestWithLock()
         .finally(() => { openingSession = undefined; });
     return openingSession;
 }
@@ -101,7 +102,7 @@ export function useGuestTrial(revision: number | null) {
             const code = typeof detail === "object" ? detail?.code : undefined;
             const message = typeof detail === "string" ? detail : detail?.message;
             const needsSession = code === "GUEST_TRIAL_SESSION_REQUIRED";
-            if (code === "GUEST_TRIAL_FAILED" ||
+            if (code === "GUEST_TRIAL_FAILED" || code === "GUEST_TRIAL_BUSY" ||
                 ((response?.status ?? 500) < 500 && !needsSession && code !== "GUEST_TRIAL_PENDING")) {
                 scope.retry = undefined;
             }

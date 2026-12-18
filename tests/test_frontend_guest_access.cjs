@@ -173,10 +173,10 @@ function* elements(node) {
     }
 }
 
-function home(auth, detectionState = {}) {
+function home(auth, detectionState = {}, trialState = {}) {
     const hooks = reactHooks();
     const calls = { routes: [], detections: 0, detectionPayloads: [], extractions: [],
-        documents: [], explanations: 0, resets: 0, profileRefreshes: 0 };
+        documents: [], explanations: 0, resets: 0, profileRefreshes: 0, trials: [] };
     const extractImage = async (...args) => {
         calls.extractions.push(args);
         const extracted = 'KPU mengumumkan jadwal pemilu kepada seluruh warga Indonesia melalui pengumuman resmi.';
@@ -189,9 +189,16 @@ function home(auth, detectionState = {}) {
         react: hooks,
         'next/navigation': { useRouter: () => ({ push: route => calls.routes.push(route) }) },
         '@/hooks/useAuth': { useAuth: () => ({
+            sessionRevision: 0,
             ...auth,
             isGuest: auth.ready && !auth.user && !auth.sessionError,
             refreshUser: async () => { calls.profileRefreshes++; },
+        }) },
+        '@/hooks/useGuestTrial': { useGuestTrial: revision => ({
+            remaining: revision === null ? null : 3,
+            loading: false, quotaError: false, result: null, error: null,
+            analyze: async text => { calls.trials.push(text); },
+            ...trialState,
         }) },
         '@/hooks/useDetection': { useDetection: () => ({
             loading: false, result: null, error: null,
@@ -223,7 +230,8 @@ function home(auth, detectionState = {}) {
     return { tree, formElement: form, form: form.props, card: card?.props, documentCard: documentCard?.props, calls, extractImage };
 }
 
-test('public homepage stays visible and blocks analysis before verified login', async () => {
+test('public homepage starts a trial after guest verification without forcing login', async () => {
+    const text = 'Presiden memimpin rapat pemerintah tentang kebijakan publik.';
     for (const ready of [false, true]) {
         const { tree, form, card, calls } = home({ user: null, ready });
         assert.equal([...elements(tree)].some(node => node.type === 'shared/GuestBanner'), ready);
@@ -231,10 +239,93 @@ test('public homepage stays visible and blocks analysis before verified login', 
         assert.deepEqual(calls.routes, []);
         assert.equal(card.canAct, false);
         assert.equal(calls.resets, 1);
-        await form.onAnalyze('Presiden memimpin rapat pemerintah tentang kebijakan publik.');
+        await form.onAnalyze(text);
         assert.equal(calls.detections, 0);
-        assert.deepEqual(calls.routes, ready ? ['/auth/login'] : []);
+        assert.deepEqual(calls.trials, ready ? [text] : []);
+        assert.deepEqual(calls.routes, []);
     }
+});
+
+function trialHook(post) {
+    let value, active, cleanup, previousRevision;
+    const react = {
+        useState(initial) {
+            value ??= initial;
+            return [value, update => { value = update(value); }];
+        },
+        useRef: initial => active ??= { current: initial },
+        useCallback: callback => callback,
+        useEffect(effect, [revision]) {
+            if (revision === previousRevision) return;
+            cleanup?.();
+            cleanup = effect();
+            previousRevision = revision;
+        },
+    };
+    const { useGuestTrial } = load('hooks/useGuestTrial.ts', {
+        react,
+        '@/lib/apiClient': { apiClient: { post }, getApiConnectionMessage: () => null },
+    }, { crypto: require('node:crypto').webcrypto });
+    return useGuestTrial;
+}
+
+test('guest trial follows the server quota through three analyses and keeps the last result', async () => {
+    const Banner = load('components/shared/GuestBanner.tsx', {
+        '@/components/shared/NavigationLink': { default: 'a' },
+    }).default;
+    const text = 'Presiden memimpin rapat pemerintah tentang kebijakan publik.';
+    const result = { status: 'success', data: {
+        trial_id: '759807fd-6c72-4af2-bd54-3b277193a8a0', input_type: 'TEXT', is_political: true,
+        process_status: 'dinilai', pattern_label: 'BERPOLA HOAKS',
+    } };
+    let remaining = 3;
+    const ids = new Set();
+    const render = trialHook(async (url, payload, options) => {
+        assert.equal(options.withCredentials, true);
+        if (url === '/api/v1/trial/session') return { data: { limit: 3, remaining } };
+        assert.equal(url, '/api/v1/trial/text');
+        assert.equal(payload.text, text);
+        ids.add(payload.request_id);
+        return { data: { ...result, quota: { limit: 3, remaining: --remaining } } };
+    });
+    assert.equal(render(null).remaining, null);
+    assert.equal(render(1).remaining, null);
+    await new Promise(setImmediate);
+    for (const quota of [3, 2, 1]) {
+        const view = render(1);
+        assert.equal(view.remaining, quota);
+        assert.equal([...elements(Banner(view))].filter(node => node.type === 'a').length, 0);
+        await view.analyze(text);
+    }
+    const exhausted = render(1);
+    assert.equal(exhausted.remaining, 0);
+    assert.equal(exhausted.result.data.trial_id, result.data.trial_id);
+    assert.deepEqual([...elements(Banner(exhausted))].filter(node => node.type === 'a').map(node => node.props.href), [
+        '/auth/login', '/auth/register',
+    ]);
+    await exhausted.analyze(text);
+    assert.equal(ids.size, 3);
+    assert.equal(remaining, 0);
+});
+
+test('guest trial retries uncertain requests and accepts exhaustion reported from another tab', async () => {
+    const ids = [];
+    const render = trialHook(async (url, payload) => {
+        if (url === '/api/v1/trial/session') return { data: { limit: 3, remaining: 1 } };
+        ids.push(payload.request_id);
+        if (ids.length === 1) throw new Error('connection dropped');
+        if (ids.length === 2) throw { response: { status: 503, data: { detail: { code: 'GUEST_TRIAL_BUSY' } } } };
+        throw { response: { status: 429, data: { detail: {
+            code: 'GUEST_QUOTA_EXHAUSTED', quota: { limit: 3, remaining: 0 },
+        } } } };
+    });
+    render(1);
+    await new Promise(setImmediate);
+    const text = 'Presiden memimpin rapat pemerintah tentang kebijakan publik.';
+    for (let i = 0; i < 3; i++) await render(1).analyze(text);
+    assert.equal(ids[0], ids[1]);
+    assert.notEqual(ids[1], ids[2]);
+    assert.equal(render(1).remaining, 0);
 });
 
 test('a fresh visit resolves to guest and keeps that state when navigating without a token', () => {
@@ -366,15 +457,13 @@ test('dashboard displays only valid saved hoax counts for the authenticated user
         assert.ok(contents.includes(expected === null ? '—' : String(expected)));
         assert.ok(contents.includes(expected === null ? 'Belum tersedia' : `${expected} dari 3 deteksi`));
     }
-    const guestStats = [...elements(home({ user: null, ready: true }).tree)]
-        .find(node => node.type === 'layout/HeaderStats');
-    const guestCard = HeaderStats(guestStats.props).props.children[1];
-    assert.ok([...elements(guestCard)].some(node => node.props.children === 'Masuk untuk melihat'));
+    assert.ok(![...elements(home({ user: null, ready: true }).tree)]
+        .some(node => node.type === 'layout/HeaderStats'));
 });
 
 test('verified user refreshes profile counts after detection and feedback', async () => {
     const { form, card, calls } = home({ user: { id: 'user-test', name: 'Test User', role: 'USER' }, ready: true });
-    assert.equal(form.loginRequired, false);
+    assert.equal(form.trialRemaining, undefined);
     assert.equal(card.canAct, true);
     assert.equal(calls.resets, 1);
     await card.onRequestExplanation();
@@ -467,10 +556,12 @@ test('home connects the active segment explanation and retains the existing anal
     assert.deepEqual(calls, [segment]);
 });
 
-test('home requires an authenticated user before submitting confirmed pages', async () => {
+test('home offers text trials and keeps confirmed pages for signed-in users', async () => {
     const { form, calls } = home({ user: null, ready: true });
-    await form.onAnalyzePages([{ page_number: 1, text: 'cuplikan hasil pembacaan foto' }]);
-    assert.deepEqual(calls.routes, ['/auth/login']);
+    assert.equal(form.onAnalyzePages, undefined);
+    await form.onAnalyze('cuplikan hasil pembacaan foto berita pemilu', 'IMAGE', null, true);
+    assert.deepEqual(calls.routes, []);
+    assert.deepEqual(calls.trials, []);
     assert.equal(calls.documents.length, 0);
 });
 

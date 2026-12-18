@@ -199,6 +199,7 @@ export default function VerdictCard({
 
     // ── 3. EKSTRAKSI KONTRAK DATA RESMI BACKEND ──────────────────────────────
     const d = result.data as any;
+    const isTrial = typeof result.data.trial_id === "string";
 
     const processStatus: string = String(d.process_status || d.status || (d.prediction ? "dinilai" : "ditolak")).toLowerCase();
 
@@ -356,7 +357,7 @@ export default function VerdictCard({
 
     return (
         <section className={panelClass}>
-            <PanelHeader subtitle="Pola bahasa dan penjelasan model" />
+            <PanelHeader subtitle={isTrial ? "Pola bahasa pada uji coba teks" : "Pola bahasa dan penjelasan model"} />
 
             <div className="space-y-4 p-4 sm:space-y-5 sm:p-6">
 
@@ -451,7 +452,7 @@ export default function VerdictCard({
                 </div>
 
                 {/* LAPIS 3: PENJELASAN BOBOT KATA (LIME, SESUAI PERMINTAAN) */}
-                {limeAvailable ? (
+                {isTrial ? null : limeAvailable ? (
                     <div className="rounded-2xl border border-emerald-200/60 bg-white p-4 shadow-sm">
                         <button
                             type="button"
@@ -519,7 +520,7 @@ export default function VerdictCard({
                         Terima kasih! Umpan balik Anda telah dikirim.
                     </p>
                 )}
-                <div className="flex items-center justify-between border-t border-emerald-200/60 pt-4">
+                {!isTrial && <div className="flex items-center justify-between border-t border-emerald-200/60 pt-4">
 
                     <button
                         type="button"
@@ -539,7 +540,7 @@ export default function VerdictCard({
                     >
                         Beri masukan
                     </button>
-                </div>
+                </div>}
 
                 {/* Modal Umpan Balik */}
                 {activeFeedback && (
