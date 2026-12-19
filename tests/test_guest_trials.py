@@ -4,6 +4,8 @@ from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from threading import Event
+from time import monotonic, sleep
 import unittest
 from unittest.mock import patch
 from uuid import uuid4
@@ -14,6 +16,8 @@ from sqlalchemy import create_engine, select
 from sqlalchemy.orm import sessionmaker
 
 from tests.test_text_detection_integrity import TEXT, fixture, valid_result
+from tests.test_ocr_routes import accepted as accepted_ocr
+from src.core.detection_jobs import DetectionJobs, JobOwner
 from src.database.models import Base, GuestTrialAttempt, GuestTrialSession
 
 
@@ -21,6 +25,8 @@ routes = fixture.api_main.trial_routes
 detection = fixture.api_main.detection_routes
 SESSION = "/api/v1/trial/session"
 ANALYZE = "/api/v1/trial/text"
+IMAGE = "/api/v1/trial/image"
+DOCUMENT = "/api/v1/trial/document"
 
 
 class TestGuestTrials(unittest.TestCase):
@@ -47,8 +53,26 @@ class TestGuestTrials(unittest.TestCase):
         ))
         self.model = self.enterContext(patch.object(detection, "_classify_without_lime", return_value=valid_result(1)))
 
-    def analyze(self, text=TEXT, *, request_id=None):
-        return self.client.post(ANALYZE, json={"text": text, "request_id": str(request_id or uuid4())})
+    def analyze(self, text=TEXT, *, request_id=None, **extra):
+        return self.client.post(ANALYZE, json={"text": text, "request_id": str(request_id or uuid4()), **extra})
+
+    def install_jobs(self):
+        jobs = DetectionJobs()
+        self.enterContext(patch.object(detection, "_detection_jobs", jobs))
+        self.enterContext(patch.object(routes, "SessionLocal", self.db))
+        self.addCleanup(jobs._executor.shutdown)
+        return jobs
+
+    def wait_for_job(self, path):
+        deadline = monotonic() + 5
+        while monotonic() < deadline:
+            response = self.client.get(path)
+            self.assertEqual(response.status_code, 200, response.text)
+            job = response.json()
+            if job["status"] in ("completed", "failed"):
+                return job
+            sleep(0.01)
+        self.fail("Pekerjaan uji coba belum selesai.")
 
     def test_three_analyses_keep_cookie_and_reject_fourth_before_inference(self):
         self.assertEqual(self.analyze().json()["detail"]["code"], "GUEST_TRIAL_SESSION_REQUIRED")
@@ -147,3 +171,130 @@ class TestGuestTrials(unittest.TestCase):
         self.assertEqual(busy.json()["detail"]["quota"]["remaining"], 3)
         self.model.assert_not_called()
         self.assertEqual(self.analyze().json()["quota"]["remaining"], 2)
+
+    def test_ocr_checks_guest_quota_and_only_analysis_consumes_slot(self):
+        file = {"file": ("photo.png", b"photo-fixture", "image/png")}
+        with patch.object(detection, "proses_gambar", return_value=accepted_ocr(teks_bersih=TEXT)) as pipeline:
+            def body_chunks():
+                self.fail("Sesi harus diperiksa sebelum multipart dibaca.")
+                yield b""
+
+            no_session = self.client.post(
+                IMAGE, headers={"content-type": "multipart/form-data; boundary=test"}, content=body_chunks(),
+            )
+            self.assertEqual(no_session.status_code, 409)
+            self.client.post(SESSION)
+            with routes._guest_ocr:
+                busy = self.client.post(IMAGE, files=file)
+            self.assertEqual(busy.status_code, 503)
+            self.assertEqual(busy.json()["detail"]["code"], "GUEST_TRIAL_BUSY")
+            bad_mime = {"file": ("photo.gif", b"photo-fixture", "image/gif")}
+            self.assertEqual(self.client.post(IMAGE, files=bad_mime).status_code, 400)
+            malformed = self.client.post(
+                IMAGE, headers={"content-type": "multipart/form-data; boundary=test"}, content=b"malformed",
+            )
+            self.assertEqual(malformed.status_code, 400)
+            with patch.object(detection, "MAX_BYTES", 32):
+                for size in (33, 33 + routes.MULTIPART_OVERHEAD):
+                    oversized = {"file": ("large.png", b"x" * size, "image/png")}
+                    self.assertEqual(self.client.post(IMAGE, files=oversized).status_code, 413)
+            pipeline.assert_not_called()
+
+            extracted = self.client.post(IMAGE, files=file)
+            self.assertEqual(extracted.status_code, 200, extracted.text)
+            self.assertEqual(self.client.post(SESSION).json()["remaining"], 3)
+            self.model.assert_not_called()
+            image = self.analyze(extracted.json()["data"]["extracted_text"], input_type="IMAGE").json()
+            self.assertEqual(image["data"]["input_type"], "IMAGE")
+            self.assertEqual(image["quota"]["remaining"], 2)
+            self.assertEqual(self.analyze().json()["quota"]["remaining"], 1)
+            self.assertEqual(self.analyze().json()["quota"]["remaining"], 0)
+            self.assertEqual(self.client.post(IMAGE, files=file).status_code, 429)
+            pipeline.assert_called_once_with(b"photo-fixture")
+
+    def test_paged_document_consumes_one_slot_and_replays_only_for_same_guest(self):
+        jobs = self.install_jobs()
+        self.client.post(SESSION)
+        self.analyze()
+        self.analyze(input_type="IMAGE")
+        payload = {
+            "request_id": str(uuid4()),
+            "pages": [{"page_number": index, "text": text} for index, text in enumerate([TEXT, None, TEXT], 1)],
+        }
+        model_started = Event()
+        release = Event()
+
+        def score_blocks(blocks):
+            model_started.set()
+            if not release.wait(5):
+                raise TimeoutError("Model fixture belum dilepas.")
+            words = len(TEXT.split())
+            segments = [
+                {
+                    "start_char": block["start_char"], "end_char": block["start_char"] + len(TEXT),
+                    "start_word": index * words + 1, "end_word": (index + 1) * words,
+                    "text": TEXT, "token_count": 40, "status": "ambigu",
+                    "label": "PERLU VERIFIKASI (SEED TIDAK SEPAKAT)", "votes_hoax": "1/3", "reason": None,
+                    "page_numbers": [number for number, _, _ in block["pages"]],
+                    "explanation_token": "unused-test-token", "detection_id": uuid4(),
+                }
+                for index, block in enumerate(blocks)
+            ]
+            return segments, "model-fixture", "unanimous"
+
+        with patch.object(detection, "_analyze_document_blocks", side_effect=score_blocks) as compute:
+            try:
+                receipt = self.client.post(DOCUMENT, json=payload)
+                self.assertEqual(receipt.status_code, 202, receipt.text)
+                self.assertTrue(model_started.wait(2))
+                self.assertEqual(self.client.post(DOCUMENT, json=payload).json(), receipt.json())
+                path = f"/api/v1/trial/jobs/{receipt.json()['job_id']}"
+                other = TestClient(self.app, base_url="https://testserver")
+                self.addCleanup(other.close)
+                self.assertEqual(other.get(path).status_code, 409)
+                other.post(SESSION)
+                self.assertEqual(other.get(path).status_code, 404)
+                full = other.post(DOCUMENT, json={**payload, "request_id": str(uuid4())})
+                self.assertEqual(full.status_code, 503)
+                self.assertEqual(full.json()["detail"]["quota"]["remaining"], 3)
+                account_job = jobs.submit(JobOwner(uuid4(), 1), ("document", "fixture"), lambda: None)
+                self.assertEqual(account_job.status, "queued")
+            finally:
+                release.set()
+
+            done = self.wait_for_job(path)
+            self.assertEqual(done["status"], "completed")
+            self.assertEqual(done["result"]["quota"]["remaining"], 0)
+            document = done["result"]["document"]
+            self.assertEqual(document["status"], "parsial")
+            self.assertEqual(document["missing_pages"], [2])
+            self.assertEqual(len(document["segments"]), 2)
+            self.assertTrue(all(segment["detection_id"] is None and segment["explanation_token"] is None
+                                for segment in document["segments"]))
+            self.assertEqual(self.client.post(DOCUMENT, json=payload).json(), receipt.json())
+            self.assertEqual(self.client.post(DOCUMENT, json={**payload, "request_id": str(uuid4())}).status_code, 429)
+            compute.assert_called_once()
+
+    def test_document_queue_rejection_and_no_scored_segments_release_slot(self):
+        jobs = self.install_jobs()
+        self.client.post(SESSION)
+        with patch.object(jobs, "submit", side_effect=HTTPException(503, "Antrean penuh.")):
+            full = self.client.post(DOCUMENT, json={"request_id": str(uuid4()), "text": TEXT})
+        self.assertEqual(full.status_code, 503)
+        self.assertEqual(full.json()["detail"]["quota"]["remaining"], 3)
+
+        self.domain.return_value = (False, None, [])
+        rejected = self.client.post(DOCUMENT, json={"request_id": str(uuid4()), "text": TEXT})
+        self.assertEqual(rejected.status_code, 202, rejected.text)
+        result = self.wait_for_job(f"/api/v1/trial/jobs/{rejected.json()['job_id']}")["result"]
+        self.assertEqual(result["document"]["status"], "ditolak")
+        self.assertEqual(result["quota"]["remaining"], 3)
+
+        self.domain.return_value = (True, "kebijakan", [])
+        with patch.object(detection, "_analyze_document_blocks", side_effect=RuntimeError("private test")):
+            receipt = self.client.post(DOCUMENT, json={"request_id": str(uuid4()), "text": TEXT})
+            failed = self.wait_for_job(f"/api/v1/trial/jobs/{receipt.json()['job_id']}")
+        self.assertEqual(failed["status"], "failed")
+        self.assertIsNone(failed["result"])
+        self.assertNotIn("private test", failed["message"])
+        self.assertEqual(self.client.post(SESSION).json()["remaining"], 3)

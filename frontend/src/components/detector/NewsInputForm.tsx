@@ -36,10 +36,10 @@ interface NewsInputFormProps {
     onExtractImage: (file: File, signal?: AbortSignal, onFailure?: (message: string) => void) => Promise<OCRResponse | null>;
 }
 
-export default function NewsInputForm({ loading, ocrLoading, ocrError, blocked, loginRequired = false, onRequireLogin = () => {}, trialRemaining, onAnalyze, onAnalyzePages, onExtractImage }: NewsInputFormProps) {
-    const [selectedTab, setActiveTab] = useState<"text" | "image" | "pages">("text");
-    const textOnly = trialRemaining !== undefined;
-    const activeTab = textOnly ? "text" : selectedTab;
+export default function NewsInputForm({ loading, ocrLoading, ocrError, blocked: accessBlocked, loginRequired = false, onRequireLogin = () => {}, trialRemaining, onAnalyze, onAnalyzePages, onExtractImage }: NewsInputFormProps) {
+    const [activeTab, setActiveTab] = useState<"text" | "image" | "pages">("text");
+    const isTrial = trialRemaining !== undefined;
+    const blocked = accessBlocked || trialRemaining === null || trialRemaining === 0;
     const [inputText, setInputText] = useState("");
     const [forceDocument, setForceDocument] = useState(false);
 
@@ -103,12 +103,11 @@ export default function NewsInputForm({ loading, ocrLoading, ocrError, blocked, 
     const politicalKeywords = ["kpu", "dpr", "mpr", "presiden", "pemilu", "pilpres", "korupsi", "partai", "mk", "bansos", "menteri", "pemerintah", "bawaslu", "suara", "rekapitulasi"];
     const currentText = activeTab === "text" ? inputText : ocrText;
     const isLongText = documentWordCount(currentText) > DOCUMENT_SEGMENT_WORD_LIMIT;
-    const trialUnavailable = textOnly && (trialRemaining === null || trialRemaining === 0 || isLongText);
-    const usesDocumentAnalysis = !textOnly && Boolean(onAnalyzePages) && (isLongText || forceDocument);
+    const usesDocumentAnalysis = Boolean(onAnalyzePages) && (isLongText || forceDocument);
     const isPoliticalDetected = politicalKeywords.some(kw => currentText.toLowerCase().includes(kw));
 
     const handleImageSelect = async (file: File, source: "upload" | "camera" = "upload") => {
-        if (textOnly || blocked || loading || ocrBusyRef.current || (source === "camera" && ocrLoading)) return;
+        if (blocked || loading || ocrBusyRef.current || (source === "camera" && (isTrial || ocrLoading))) return;
         if (loginRequired) {
             onRequireLogin();
             return;
@@ -194,7 +193,7 @@ export default function NewsInputForm({ loading, ocrLoading, ocrError, blocked, 
     };
 
     const handleSubmit = async () => {
-        if (activeTab === "pages" || trialUnavailable || blocked || loading || readingImage || submitBusyRef.current) return;
+        if (activeTab === "pages" || blocked || loading || readingImage || submitBusyRef.current) return;
         if (loginRequired) {
             onRequireLogin();
             return;
@@ -219,7 +218,7 @@ export default function NewsInputForm({ loading, ocrLoading, ocrError, blocked, 
     };
 
     const analyzeDisabled =
-        loading || blocked || readingImage || trialUnavailable ||
+        loading || blocked || readingImage ||
         (!loginRequired && (
             currentText.trim().length < 30 ||
             (activeTab === "image" && (!ocrAccepted || Boolean(imageError)))
@@ -232,8 +231,6 @@ export default function NewsInputForm({ loading, ocrLoading, ocrError, blocked, 
         analyzeHint = "Tiga percobaan telah digunakan. Masuk atau daftar untuk melanjutkan.";
     } else if (trialRemaining === null) {
         analyzeHint = "Analisis tersedia setelah kuota tamu terverifikasi.";
-    } else if (textOnly && isLongText) {
-        analyzeHint = `Pendekkan cuplikan hingga ${DOCUMENT_SEGMENT_WORD_LIMIT} kata untuk uji coba.`;
     } else if (loginRequired) {
         analyzeHint = "Masuk ke akun Anda untuk mulai menganalisis.";
     } else if (blocked) {
@@ -251,7 +248,7 @@ export default function NewsInputForm({ loading, ocrLoading, ocrError, blocked, 
     } else if (remainingChars > 0) {
         analyzeHint = `Tambahkan ${remainingChars} karakter lagi agar naskah dapat dianalisis.`;
     } else if (usesDocumentAnalysis) {
-        analyzeHint = activeTab === "image"
+        analyzeHint = activeTab === "image" && !isTrial
             ? "Segmen gambar yang berhasil dinilai masuk ke Riwayat Saya dan dapat diberi masukan."
             : "Hasil analisis teks per segmen tersedia selama sesi analisis.";
     }
@@ -267,8 +264,7 @@ export default function NewsInputForm({ loading, ocrLoading, ocrError, blocked, 
                 <div className="min-w-0">
                     <h2 className="text-base font-semibold tracking-tight">Tambahkan berita Anda</h2>
                     <p className="mt-0.5 text-xs leading-relaxed text-emerald-100/90">
-                        {textOnly ? `Masukkan cuplikan berita politik hingga ${DOCUMENT_SEGMENT_WORD_LIMIT} kata.`
-                            : "Pilih teks atau gambar, lalu periksa naskah sebelum dianalisis."}
+                        Pilih teks atau gambar, lalu periksa naskah sebelum dianalisis.
                     </p>
                 </div>
             </header>
@@ -278,7 +274,7 @@ export default function NewsInputForm({ loading, ocrLoading, ocrError, blocked, 
 
                     {/* 1. TAB SELEKSI: TEKS LANGSUNG VS UPLOAD GAMBAR */}
                     <div className="flex flex-wrap items-center justify-between gap-2.5 border-b border-emerald-200/60 pb-4">
-                        {!textOnly && <div role="tablist" aria-label="Jenis masukan berita" className="flex w-full flex-wrap gap-1.5 rounded-2xl border border-emerald-200/60 bg-emerald-100/50 p-1 md:w-auto">
+                        <div role="tablist" aria-label="Jenis masukan berita" className="flex w-full flex-wrap gap-1.5 rounded-2xl border border-emerald-200/60 bg-emerald-100/50 p-1 md:w-auto">
                             <button
                                 type="button"
                                 role="tab"
@@ -323,7 +319,7 @@ export default function NewsInputForm({ loading, ocrLoading, ocrError, blocked, 
                                     <span className="hidden md:inline">Beberapa Gambar (OCR)</span>
                                 </button>
                             )}
-                        </div>}
+                        </div>
 
                         {/* Indikator Domain Guardrail Politik */}
                         {activeTab !== "pages" && <div className="flex items-center gap-1.5 text-xs font-medium">
@@ -371,7 +367,8 @@ export default function NewsInputForm({ loading, ocrLoading, ocrError, blocked, 
                                         {/* Pilihan utama: unggah */}
                                         <div
                                             role="button"
-                                            tabIndex={0}
+                                            tabIndex={blocked ? -1 : 0}
+                                            aria-disabled={blocked || loading || readingImage}
                                             onClick={() => {
                                                 if (blocked || loading || readingImage) return;
                                                 if (loginRequired) onRequireLogin();
@@ -390,6 +387,7 @@ export default function NewsInputForm({ loading, ocrLoading, ocrError, blocked, 
                                                 ref={fileInputRef}
                                                 type="file"
                                                 accept="image/png, image/jpeg, image/webp"
+                                                disabled={blocked || loading || readingImage}
                                                 className="hidden"
                                                 onChange={async (e) => {
                                                     const file = e.target.files?.[0];
@@ -406,12 +404,12 @@ export default function NewsInputForm({ loading, ocrLoading, ocrError, blocked, 
                                             </p>
                                         </div>
 
-                                        <CameraCapture
+                                        {!isTrial && <CameraCapture
                                             disabled={blocked || loading || readingImage}
                                             loginRequired={loginRequired}
                                             onRequireLogin={onRequireLogin}
                                             onUsePhoto={(file) => handleImageSelect(file, "camera")}
-                                        />
+                                        />}
                                         {imageOperation === "prepare" && (
                                             <div role="status" className="flex items-start gap-3 rounded-2xl border border-emerald-200 bg-white p-4 text-emerald-950 shadow-sm">
                                                 <AIAnalysisIcon className="mt-0.5 h-5 w-5 shrink-0 text-emerald-600 motion-safe:animate-pulse" />
@@ -529,11 +527,12 @@ export default function NewsInputForm({ loading, ocrLoading, ocrError, blocked, 
                             </div>
                         )}
 
-                        {!textOnly && onAnalyzePages && (
+                        {onAnalyzePages && (
                             <div hidden={activeTab !== "pages"}>
                                 <MultiImageOcrForm
                                     active={activeTab === "pages" && !blocked}
                                     disabled={blocked || loading}
+                                    trial={isTrial}
                                     ocrLoading={ocrLoading}
                                     loginRequired={loginRequired}
                                     onRequireLogin={onRequireLogin}
@@ -568,7 +567,7 @@ export default function NewsInputForm({ loading, ocrLoading, ocrError, blocked, 
                             </div>
                         </div>
                     )}
-                    {!textOnly && onAnalyzePages && activeTab !== "pages" && !isLongText && !loginRequired && remainingChars === 0 && (
+                    {onAnalyzePages && activeTab !== "pages" && !isLongText && !loginRequired && remainingChars === 0 && (
                         <label className="mt-4 flex w-fit cursor-pointer items-center gap-2 text-xs text-emerald-950">
                             <input type="checkbox" checked={forceDocument} disabled={blocked || loading} onChange={(event) => setForceDocument(event.currentTarget.checked)} />
                             Analisis per segmen (uji coba)

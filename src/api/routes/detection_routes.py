@@ -26,6 +26,7 @@ from src.api.schemas import (
     DocumentAnalysisResponse,
     DocumentExplanationRequest,
     DocumentSegmentResult,
+    DocumentSource,
     ExplanationResponse,
     OCRResponse,
     OCRResultData,
@@ -79,7 +80,7 @@ def _classify_without_lime(text: str) -> dict:
     return predictor.predict_and_explain(text)
 
 
-def _document_blocks(payload: DocumentAnalysisRequest):
+def _document_blocks(payload: DocumentSource):
     if payload.text is not None:
         return [{"text": payload.text, "start_char": 0, "pages": []}], []
 
@@ -231,6 +232,14 @@ def _job_receipt(job: DetectionJob) -> JSONResponse:
     )
 
 
+def prepare_document(payload: DocumentSource):
+    blocks, missing_pages = _document_blocks(payload)
+    text = "\n\n".join(block["text"] for block in blocks)
+    if len(text) > MAX_CHARS:
+        raise HTTPException(status_code=413, detail=f"Naskah melebihi {MAX_CHARS} karakter. Bagi naskah menjadi beberapa pengiriman.")
+    return blocks, missing_pages, text
+
+
 @router.post("/document", response_model=DocumentAnalysisResponse, responses={202: {"model": DetectionJobReceipt}})
 def detect_document(
     payload: DocumentAnalysisRequest,
@@ -240,16 +249,13 @@ def detect_document(
 ):
     """Analisis naskah dengan penyimpanan opsional untuk segmen gambar yang dinilai."""
     response.headers["Cache-Control"] = "no-store"
-    blocks, missing_pages = _document_blocks(payload)
-    text = "\n\n".join(block["text"] for block in blocks)
-    if len(text) > MAX_CHARS:
-        raise HTTPException(status_code=413, detail=f"Naskah melebihi {MAX_CHARS} karakter. Bagi naskah menjadi beberapa pengiriman.")
+    blocks, missing_pages, text = prepare_document(payload)
 
     owner = JobOwner(current_user.id, current_user.token_version)
     save_image_segments = payload.save_image_segments
 
     def score() -> DocumentAnalysisResponse:
-        return _score_document(blocks, missing_pages, text, owner, save_image_segments=save_image_segments)
+        return score_document(blocks, missing_pages, text, owner, save_image_segments=save_image_segments)
 
     if background:
         key = hashlib.sha256(payload.model_dump_json().encode("utf-8")).hexdigest()
@@ -258,7 +264,9 @@ def detect_document(
     return score()
 
 
-def _score_document(blocks, missing_pages, text, owner: JobOwner, *, save_image_segments: bool) -> DocumentAnalysisResponse:
+def score_document(
+    blocks, missing_pages, text, owner: JobOwner | None = None, *, save_image_segments: bool = False,
+) -> DocumentAnalysisResponse:
     started = perf_counter()
     total_words = len(text.split())
     validation = validate_input_text(text)
@@ -287,7 +295,8 @@ def _score_document(blocks, missing_pages, text, owner: JobOwner, *, save_image_
         analyzed_words, agreements = _validate_document_segments(text, blocks, segments, decision_rule)
         for segment in segments:
             segment.detection_id = None
-            if model_identity and segment.status in ("dinilai", "ambigu"):
+            segment.explanation_token = None
+            if owner is not None and model_identity and segment.status in ("dinilai", "ambigu"):
                 segment.explanation_token = _document_explanation_token(owner, segment, model_identity)
     except Exception as exc:
         logger.error("Analisis naskah gagal (%s)", type(exc).__name__)
@@ -309,7 +318,7 @@ def _score_document(blocks, missing_pages, text, owner: JobOwner, *, save_image_
         missing_pages=missing_pages, segments=segments, reason=reason,
         sub_topik=sub_topik, latency_seconds=round(perf_counter() - started, 3),
     )
-    if save_image_segments and agreements:
+    if owner is not None and save_image_segments and agreements:
         _save_image_segment_results(result, owner, agreements)
     return result
 
@@ -728,6 +737,10 @@ async def extract_text_from_image_upload(
     file: UploadFile = File(...),
     current_user: User = Depends(get_current_user)
 ):
+    return await extract_uploaded_image(file)
+
+
+async def extract_uploaded_image(file: UploadFile) -> OCRResponse:
     # 1. Filter awal tipe konten (MIME)
     if file.content_type not in ["image/jpeg", "image/png", "image/webp", "image/jpg"]:
         raise HTTPException(

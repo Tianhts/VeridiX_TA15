@@ -26,9 +26,14 @@ class JobOwner(NamedTuple):
 
 
 @dataclass(frozen=True)
+class GuestJobOwner:
+    session_id: UUID
+
+
+@dataclass(frozen=True)
 class DetectionJob:
     id: UUID
-    owner: JobOwner
+    owner: JobOwner | GuestJobOwner
     key: tuple[str, str]
     detection_id: UUID | None
     status: JobStatus = "queued"
@@ -52,7 +57,7 @@ class DetectionJobs:
 
     def submit(
         self,
-        owner: JobOwner,
+        owner: JobOwner | GuestJobOwner,
         key: tuple[str, str],
         work: Callable[[], object],
         *,
@@ -66,7 +71,11 @@ class DetectionJobs:
                     job.status in _ACTIVE or reuse_completed and job.status == "completed"
                 ):
                     return job
-            if sum(job.status in _ACTIVE for job in self._jobs.values()) >= _MAX_ACTIVE:
+            active = [job for job in self._jobs.values() if job.status in _ACTIVE]
+            guest_slot_taken = isinstance(owner, GuestJobOwner) and any(
+                isinstance(job.owner, GuestJobOwner) for job in active
+            )
+            if len(active) >= _MAX_ACTIVE or guest_slot_taken:
                 raise HTTPException(
                     status_code=503,
                     detail="Antrean analisis dan penjelasan penuh. Coba lagi setelah pekerjaan berjalan selesai.",
@@ -84,7 +93,12 @@ class DetectionJobs:
                 raise HTTPException(status_code=503, detail="Penjadwalan sedang tidak tersedia. Coba lagi nanti.") from None
             return job
 
-    def find(self, job_id: UUID, owner: JobOwner) -> DetectionJob:
+    def find_by_key(self, owner: GuestJobOwner, key: tuple[str, str]) -> DetectionJob | None:
+        with self._lock:
+            self._purge_expired()
+            return next((job for job in self._jobs.values() if job.owner == owner and job.key == key), None)
+
+    def find(self, job_id: UUID, owner: JobOwner | GuestJobOwner) -> DetectionJob:
         with self._lock:
             self._purge_expired()
             job = self._jobs.get(job_id)

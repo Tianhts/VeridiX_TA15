@@ -64,6 +64,7 @@ interface SegmentFeedbackTarget extends DetectionFeedbackTarget {
 
 interface Props {
     result: DocumentAnalysisResult | null;
+    trial?: boolean;
     explanations?: Partial<Record<number, ExplanationData>>;
     explanationLoadingFor?: number | null;
     explanationError?: { startChar: number; message: string } | null;
@@ -141,7 +142,7 @@ function SegmentExplanation({ segment, explanation, loadingFor, error, onRequest
 
 export default function DocumentResultCard({
     result, explanations, explanationLoadingFor = null, explanationError, onRequestExplanation,
-    canAct = false, onFeedbackSubmitted,
+    trial = false, canAct = false, onFeedbackSubmitted,
 }: Props) {
     const [viewSettings, setViewSettings] = useState(DEFAULT_SETTINGS);
     const [feedback, setFeedback] = useState<SegmentFeedbackTarget | null>(null);
@@ -171,7 +172,7 @@ export default function DocumentResultCard({
 
     if (!result) return null;
     const activeFeedback = canAct && feedback?.result === result ? feedback : null;
-    const savedCount = result.segments.filter(savedDetectionId).length;
+    const savedCount = trial ? 0 : result.segments.filter(savedDetectionId).length;
     const status = documentStatus[result.status];
     const latency = result.latency_seconds;
     const duration = typeof latency === "number" && Number.isFinite(latency) && latency >= 0
@@ -240,14 +241,14 @@ export default function DocumentResultCard({
                                             )}
                                             {badge.narrative && <p>{badge.narrative}</p>}
                                             {segment.reason && <p>{segment.reason}</p>}
-                                            <SegmentExplanation
+                                            {!trial && <SegmentExplanation
                                                 segment={segment}
                                                 explanation={explanations?.[segment.start_char]}
                                                 loadingFor={explanationLoadingFor}
                                                 error={explanationError}
                                                 onRequest={onRequestExplanation}
                                                 viewSettings={viewSettings}
-                                            />
+                                            />}
                                             {canAct && id && (
                                                 <div className="space-y-2">
                                                     {feedbackSuccess?.result === result && feedbackSuccess.detectionId === id && (

@@ -134,10 +134,10 @@ export function isUsableDetectionResponse(value: unknown): value is DetectionRes
         value.data.id.length > 0 && value.data.id === value.data.id.trim();
 }
 
-export function isUsableTrialResponse(value: unknown): value is DetectionResult {
+export function isUsableTrialResponse(value: unknown, source: InputSourceType): value is DetectionResult {
     if (!isDetectionOutcome(value)) return false;
     const { id, trial_id, input_type } = value.data;
-    return id === undefined && input_type === "TEXT" && typeof trial_id === "string" &&
+    return id === undefined && input_type === source && typeof trial_id === "string" &&
         /^[a-f\d]{8}-[a-f\d]{4}-[a-f\d]{4}-[a-f\d]{4}-[a-f\d]{12}$/i.test(trial_id);
 }
 

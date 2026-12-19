@@ -113,7 +113,10 @@ Rujukan implementasi yang dibaca:
 | Ekstraksi gambar | `POST /api/v1/detect/image` | Autentikasi, unggahan, dan respons OCR; mekanisme penyimpanan gambar perlu diperiksa. |
 | Analisis teks/editor OCR | `POST /api/v1/detect/text` | Format body, sumber `TEXT`/`IMAGE`, dan hasil validasi. |
 | Kuota percobaan tamu | `POST /api/v1/trial/session` | Membuat atau membaca sesi browser dan mengembalikan `limit` serta `remaining`. |
-| Analisis teks tamu | `POST /api/v1/trial/text` | Sesi tamu, `request_id`, teks hingga 60 kata, hasil model, dan kuota terkini. |
+| Analisis klaim tamu | `POST /api/v1/trial/text` | Sesi tamu, `request_id`, teks hingga 60 kata dari masukan langsung atau editor OCR, hasil model, dan kuota terkini. |
+| Ekstraksi gambar tamu | `POST /api/v1/trial/image` | Satu unggahan multipart `file`. Sesi harus memiliki sisa kuota. OCR mengisi editor dan tidak memakai slot analisis. |
+| Analisis naskah tamu | `POST /api/v1/trial/document` | `request_id`, satu naskah atau teks dari maksimal empat halaman. HTTP 202 berisi ID pekerjaan. |
+| Status pekerjaan tamu | `GET /api/v1/trial/jobs/{job_id}` | Hanya sesi browser yang memulai pekerjaan dapat membaca status. Hasil selesai berisi `document` dan `quota`. |
 | Analisis naskah | `POST /api/v1/detect/document` | Satu naskah teks atau teks dari maksimal empat halaman. `save_image_segments: true` dengan `pages` menyimpan segmen gambar yang dinilai, termasuk hasil ambigu, dan mengembalikan `detection_id` per segmen tersimpan. Lihat [panduan teks panjang](PANDUAN_TEKS_PANJANG_DAN_MULTI_GAMBAR.md). |
 | Penjelasan segmen naskah | `POST /api/v1/detect/document/explain` | Menerima teks segmen dan izin sementara yang diterbitkan saat segmen berhasil dinilai. Akun, versi sesi, teks, dan model diverifikasi sebelum LIME dihitung. |
 | Penjelasan LIME | `POST /api/v1/detect/{id}/explain` | Pemilik dan kelayakan hasil; pencocokan versi lengkap masih merupakan target integritas. |
@@ -234,11 +237,11 @@ Kartu **Deteksi Berpola Hoaks** membaca `total_hoaxes` dari profil sesi. API men
 
 Header menampilkan **Memeriksa sesi…** saat identitas belum diketahui. Browser menampilkan **Mode Tamu** ketika token tidak ada atau ditolak dengan HTTP 401. Kegagalan verifikasi awal menampilkan pesan dan aksi **Coba lagi** dengan token tetap tersimpan. Logout menghapus token dan cookie sesi, lalu membuka beranda. Perubahan token di tab lain dan pemulihan halaman dari cache navigasi browser memicu sinkronisasi sesi.
 
-### 2.7 Uji coba teks tanpa akun
+### 2.7 Uji coba tanpa akun
 
-Tamu dapat langsung menganalisis teks hingga 60 kata dari beranda. Backend memberi tiga hasil per sesi browser 30 hari. Hasil ketiga tetap tampil dan tindakan **Masuk** atau **Daftar** muncul untuk melanjutkan. Backend mengenali sesi melalui cookie HttpOnly dan menyimpan hash kredensial di `guest_trial_sessions`. Frontend lokal memakai proxy `/api` pada origin yang sama. Pada HTTPS, aktifkan `COOKIE_SECURE=true`. Kuota tetap terpakai saat halaman dimuat ulang atau pengguna berganti halaman. Browser lain atau penghapusan cookie dapat memulai sesi baru.
+Tamu dapat menganalisis teks langsung, naskah panjang, dan teks dari satu atau beberapa gambar unggahan. Fitur **Ambil Foto (Kamera HP)** tersedia untuk akun. Backend memberi tiga hasil analisis per sesi browser 30 hari. Hasil ketiga tetap tampil dan tindakan **Masuk** atau **Daftar** muncul untuk melanjutkan. Backend mengenali sesi melalui cookie HttpOnly dan menyimpan hash kredensial di `guest_trial_sessions`. Frontend lokal memakai proxy `/api` pada origin yang sama. Pada HTTPS, aktifkan `COOKIE_SECURE=true`. Kuota tetap terpakai saat halaman dimuat ulang atau pengguna berganti halaman. Browser lain atau penghapusan cookie dapat memulai sesi baru.
 
-Server mencadangkan slot sebelum inferensi dan memakai `request_id` untuk mengenali pengiriman ulang. Hasil `dinilai` atau `ambigu` mengurangi kuota satu kali. Penolakan input serta kegagalan layanan melepaskan slot. Admin membaca jumlah percobaan selesai dan waktu aktivitas dari `guest_trial_attempts`. Tabel menyimpan metadata percobaan. Teks dan hasil lengkap ditampilkan pada respons analisis. Analisis akun, grafik, ekspor, riwayat, dan masukan tetap bersumber dari tabel akun dan deteksi yang ada. OCR, naskah panjang, penyimpanan riwayat, dan masukan tersedia setelah login.
+Unggahan dan OCR hanya menyiapkan teks. Server mencadangkan slot saat tamu mengirim analisis akhir dan memakai `request_id` untuk mengenali pengiriman ulang. Hasil `dinilai` atau `ambigu` memakai satu slot. Untuk naskah dan beberapa gambar, satu pengiriman memakai satu slot jika setidaknya satu segmen berhasil dinilai, termasuk segmen ambigu. Penolakan input serta kegagalan layanan melepaskan slot. Admin membaca jumlah percobaan selesai dan waktu aktivitas dari `guest_trial_attempts`. Tabel ini menyimpan metadata percobaan. Penyimpanan riwayat, masukan, dan penjelasan LIME tersedia lewat analisis akun.
 
 Untuk PostgreSQL atau Supabase yang sudah berjalan, terapkan [migrasi uji coba tamu](../scripts/sql/004_guest_trials.sql) sebelum membuka fitur. Migrasi menambah kedua tabel dan mengaktifkan RLS. Pada SQLite pengembangan, pembuatan skema dari model ORM menambah tabel tersebut.
 

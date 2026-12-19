@@ -20,24 +20,31 @@ class DocumentPageRequest(BaseModel):
     text: Optional[str]
 
 
-class DocumentAnalysisRequest(BaseModel):
+class DocumentSource(BaseModel):
     model_config = ConfigDict(extra="forbid")
     text: Optional[str] = None
     pages: Optional[List[DocumentPageRequest]] = Field(default=None, min_length=1, max_length=DOCUMENT_MAX_PAGES)
-    save_image_segments: StrictBool = False
 
     @model_validator(mode="after")
     def check_source(self):
         if (self.text is None) == (self.pages is None):
             raise ValueError("Kirim satu naskah teks atau halaman dari satu dokumen.")
-        if self.save_image_segments and self.pages is None:
-            raise ValueError("Penyimpanan segmen gambar memerlukan daftar halaman.")
         if self.pages is not None:
             for position, page in enumerate(self.pages, start=1):
                 if page.page_number != position:
                     raise ValueError("Nomor halaman harus berurutan mulai dari satu.")
                 if page.text is not None and not page.text.strip():
                     raise ValueError("Isi teks halaman atau tandai halaman belum terbaca dengan null.")
+        return self
+
+
+class DocumentAnalysisRequest(DocumentSource):
+    save_image_segments: StrictBool = False
+
+    @model_validator(mode="after")
+    def check_saved_source(self):
+        if self.save_image_segments and self.pages is None:
+            raise ValueError("Penyimpanan segmen gambar memerlukan daftar halaman.")
         return self
 
 

@@ -28,6 +28,7 @@ export default function Home() {
     const trial = useGuestTrial(isGuest ? sessionRevision : null);
     const loading = isGuest ? trial.loading : d.loading;
     const analysisError = isGuest ? trial.error : d.error;
+    const analysisMode = isGuest ? trial.mode : d.analysisMode;
 
     // Sesi berakhir atau pengguna berganti: bersihkan hasil dan permintaan aktif
     useEffect(() => {
@@ -43,7 +44,12 @@ export default function Home() {
     }, [isAdminUser, router]);
 
     const analyzeDocument = async (payload: DocumentAnalysisRequest) => {
-        const result = await d.detectDocument(payload);
+        if (isGuest) {
+            await trial.analyzeDocument(payload);
+            return;
+        }
+        if (!isRegularUser) return;
+        const result = await d.detectDocument(payload.pages ? { ...payload, save_image_segments: true } : payload);
         if (result?.segments.some(segment => segment.detection_id)) await refreshUser();
     };
 
@@ -54,23 +60,19 @@ export default function Home() {
         forceDocument = false,
     ) => {
         const needsDocument = forceDocument || documentWordCount(text) > DOCUMENT_SEGMENT_WORD_LIMIT;
-        if (isGuest) {
-            if (source === "TEXT" && !needsDocument) await trial.analyze(text);
-            return;
-        }
-        if (!isRegularUser) return;
         if (needsDocument) {
             await analyzeDocument(source === "IMAGE"
-                ? { pages: [{ page_number: 1, text }], save_image_segments: true }
+                ? { pages: [{ page_number: 1, text }] }
                 : { text });
             return;
         }
+        if (isGuest) {
+            await trial.analyze(text, source);
+            return;
+        }
+        if (!isRegularUser) return;
         const result = await d.detectText(text, source, imageUrl);
         if (result) await refreshUser();
-    };
-
-    const analyzePages = async (pages: DocumentPage[]) => {
-        if (isRegularUser) await analyzeDocument({ pages, save_image_segments: true });
     };
 
     // Tahan render UserShell hanya saat dialihkan ke /admin
@@ -104,23 +106,24 @@ export default function Home() {
                     <NewsInputForm
                         key={userId ?? "guest"}
                         loading={loading}
-                        ocrLoading={d.ocrLoading}
+                        ocrLoading={isGuest ? trial.ocrLoading : d.ocrLoading}
                         blocked={!isGuest && !isRegularUser}
                         trialRemaining={isGuest ? trial.remaining : undefined}
                         onAnalyze={analyze}
-                        onAnalyzePages={isRegularUser ? analyzePages : undefined}
-                        onExtractImage={d.extractTextFromImage}
-                        ocrError={d.ocrError}
+                        onAnalyzePages={isRegularUser || isGuest ? (pages: DocumentPage[]) => analyzeDocument({ pages }) : undefined}
+                        onExtractImage={isGuest ? trial.extractTextFromImage : d.extractTextFromImage}
+                        ocrError={isGuest ? trial.ocrError : d.ocrError}
                     />
                     {analysisError && <p role="alert" className="text-sm text-rose-600">{analysisError}</p>}
                 </div>
-                {isRegularUser && d.analysisMode === "document" && !d.loading ? (
+                {analysisMode === "document" && !loading ? (
                     <DocumentResultCard
-                        result={d.documentResult}
+                        result={isGuest ? trial.documentResult : d.documentResult}
+                        trial={isGuest}
                         explanations={d.documentExplanations}
                         explanationLoadingFor={d.documentExplanationLoadingFor}
                         explanationError={d.documentExplanationError}
-                        onRequestExplanation={d.requestDocumentExplanation}
+                        onRequestExplanation={isRegularUser ? d.requestDocumentExplanation : undefined}
                         canAct={isRegularUser}
                         onFeedbackSubmitted={refreshUser}
                     />

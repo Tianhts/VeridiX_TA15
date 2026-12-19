@@ -176,14 +176,18 @@ function* elements(node) {
 function home(auth, detectionState = {}, trialState = {}) {
     const hooks = reactHooks();
     const calls = { routes: [], detections: 0, detectionPayloads: [], extractions: [],
-        documents: [], explanations: 0, resets: 0, profileRefreshes: 0, trials: [] };
-    const extractImage = async (...args) => {
-        calls.extractions.push(args);
+        documents: [], explanations: 0, resets: 0, profileRefreshes: 0,
+        trials: [], trialDocuments: [], trialExtractions: [] };
+    const extract = async () => {
         const extracted = 'KPU mengumumkan jadwal pemilu kepada seluruh warga Indonesia melalui pengumuman resmi.';
         return { status: 'success', message: 'Teks tersedia.', data: {
             extracted_text: extracted,
             dapat_dinilai: true, confidence: 0.98, character_count: extracted.length,
         } };
+    };
+    const extractImage = async (...args) => {
+        calls.extractions.push(args);
+        return extract();
     };
     const mocks = {
         react: hooks,
@@ -196,8 +200,14 @@ function home(auth, detectionState = {}, trialState = {}) {
         }) },
         '@/hooks/useGuestTrial': { useGuestTrial: revision => ({
             remaining: revision === null ? null : 3,
-            loading: false, quotaError: false, result: null, error: null,
-            analyze: async text => { calls.trials.push(text); },
+            loading: false, quotaError: false, result: null, error: null, mode: null, documentResult: null,
+            ocrLoading: false, ocrError: null,
+            analyze: async (...args) => { calls.trials.push(args); },
+            analyzeDocument: async payload => { calls.trialDocuments.push(payload); },
+            extractTextFromImage: async (...args) => {
+                calls.trialExtractions.push(args);
+                return extract();
+            },
             ...trialState,
         }) },
         '@/hooks/useDetection': { useDetection: () => ({
@@ -241,32 +251,42 @@ test('public homepage starts a trial after guest verification without forcing lo
         assert.equal(calls.resets, 1);
         await form.onAnalyze(text);
         assert.equal(calls.detections, 0);
-        assert.deepEqual(calls.trials, ready ? [text] : []);
+        assert.deepEqual(calls.trials, ready ? [[text, 'TEXT']] : []);
         assert.deepEqual(calls.routes, []);
     }
 });
 
-function trialHook(post) {
-    let value, active, cleanup, previousRevision;
+function trialHook(post, get) {
+    const slots = [];
+    let index, effects;
     const react = {
         useState(initial) {
-            value ??= initial;
-            return [value, update => { value = update(value); }];
+            const slot = slots[index++] ??= { value: initial };
+            return [slot.value, update => { slot.value = update(slot.value); }];
         },
-        useRef: initial => active ??= { current: initial },
+        useRef: initial => slots[index++] ??= { current: initial },
         useCallback: callback => callback,
         useEffect(effect, [revision]) {
-            if (revision === previousRevision) return;
-            cleanup?.();
-            cleanup = effect();
-            previousRevision = revision;
+            const slot = index++;
+            const previous = slots[slot];
+            if (previous?.revision === revision && previous) return;
+            effects.push(() => {
+                previous?.cleanup?.();
+                slots[slot] = { revision, cleanup: effect() };
+            });
         },
     };
     const { useGuestTrial } = load('hooks/useGuestTrial.ts', {
         react,
-        '@/lib/apiClient': { apiClient: { post }, getApiConnectionMessage: () => null },
-    }, { crypto: require('node:crypto').webcrypto });
-    return useGuestTrial;
+        '@/lib/apiClient': { apiClient: { post, get }, getApiConnectionMessage: () => null },
+    }, { crypto: require('node:crypto').webcrypto, setTimeout: callback => setTimeout(callback, 0), clearTimeout });
+    return revision => {
+        index = 0;
+        effects = [];
+        const result = useGuestTrial(revision);
+        effects.forEach(effect => effect());
+        return result;
+    };
 }
 
 test('guest trial follows the server quota through three analyses and keeps the last result', async () => {
@@ -326,6 +346,71 @@ test('guest trial retries uncertain requests and accepts exhaustion reported fro
     assert.equal(ids[0], ids[1]);
     assert.notEqual(ids[1], ids[2]);
     assert.equal(render(1).remaining, 0);
+});
+
+test('guest OCR keeps quota for analysis and a document retry uses the original request ID', async () => {
+    const text = 'Presiden memimpin rapat pemerintah tentang kebijakan publik.';
+    const pages = [{ page_number: 1, text }, { page_number: 2, text: null }];
+    const words = text.split(' ').length;
+    const jobId = '759807fd-6c72-4af2-bd54-3b277193a8a0';
+    const document = { status: 'parsial', total_words: words, analyzed_words: words,
+        missing_pages: [2], reason: 'Satu halaman belum dibaca.', segments: [{ text,
+            start_char: 0, end_char: text.length, start_word: 1, end_word: words,
+            token_count: 12, status: 'dinilai', label: 'BERPOLA HOAKS', votes_hoax: '3/3', reason: null,
+            page_numbers: [1], detection_id: null, explanation_token: null,
+        }] };
+    const ids = [];
+    let polls = 0;
+    let imageRequests = 0;
+    const render = trialHook(async (url, payload, config) => {
+        assert.equal(config.withCredentials, true);
+        if (url === '/api/v1/trial/session') return { data: { limit: 3, remaining: 3 } };
+        if (url === '/api/v1/trial/image') {
+            assert.ok(payload.get('file'));
+            if (++imageRequests > 1) throw { response: { status: 429, data: { detail: {
+                code: 'GUEST_QUOTA_EXHAUSTED', quota: { limit: 3, remaining: 0 }, message: 'Kuota habis.',
+            } } } };
+            return { data: { status: 'success', message: 'Teks dibaca.', data: {
+                extracted_text: text, dapat_dinilai: true, confidence: null, character_count: text.length,
+            } } };
+        }
+        if (url === '/api/v1/trial/text') {
+            assert.equal(payload.input_type, 'IMAGE');
+            return { data: { status: 'success', quota: { limit: 3, remaining: 2 }, data: {
+                trial_id: jobId, input_type: 'IMAGE', is_political: true, process_status: 'dinilai',
+                pattern_label: 'BERPOLA HOAKS',
+            } } };
+        }
+        assert.equal(url, '/api/v1/trial/document');
+        assert.equal(payload.pages, pages);
+        assert.equal(payload.save_image_segments, undefined);
+        ids.push(payload.request_id);
+        return { status: 202, data: { job_id: jobId } };
+    }, async (url, config) => {
+        assert.equal(url, `/api/v1/trial/jobs/${jobId}`);
+        assert.equal(config.withCredentials, true);
+        if (++polls === 1) throw { response: { status: 404 } };
+        return { data: { job_id: jobId, status: 'completed', result: { document, quota: { limit: 3, remaining: 1 } } } };
+    });
+    render(1);
+    await new Promise(setImmediate);
+    const image = new Blob(['data gambar'], { type: 'image/png' });
+    assert.equal((await render(1).extractTextFromImage(image)).data.extracted_text, text);
+    assert.equal(render(1).remaining, 3);
+    await render(1).analyze(text, 'IMAGE');
+    assert.equal(render(1).mode, 'claim');
+    assert.equal(render(1).remaining, 2);
+    await render(1).analyzeDocument({ pages, save_image_segments: true });
+    assert.equal(render(1).mode, 'claim');
+    await render(1).analyzeDocument({ pages });
+    assert.equal(ids[0], ids[1]);
+    assert.equal(render(1).remaining, 1);
+    assert.equal(render(1).mode, 'document');
+    assert.equal(render(1).documentResult, document);
+    assert.equal(await render(1).extractTextFromImage(image), null);
+    assert.equal(render(1).remaining, 0);
+    assert.equal(render(1).ocrError, 'Kuota habis.');
+    assert.equal(render(1).documentResult, document);
 });
 
 test('a fresh visit resolves to guest and keeps that state when navigating without a token', () => {
@@ -556,13 +641,40 @@ test('home connects the active segment explanation and retains the existing anal
     assert.deepEqual(calls, [segment]);
 });
 
-test('home offers text trials and keeps confirmed pages for signed-in users', async () => {
+test('home routes guest uploads and document analyses without account history or login', async () => {
     const { form, calls } = home({ user: null, ready: true });
-    assert.equal(form.onAnalyzePages, undefined);
-    await form.onAnalyze('cuplikan hasil pembacaan foto berita pemilu', 'IMAGE', null, true);
+    const file = new Blob(['image'], { type: 'image/png' });
+    await form.onExtractImage(file);
+    const text = 'cuplikan hasil pembacaan foto berita pemilu';
+    const longText = 'pemilu '.repeat(61).trim();
+    const pages = [{ page_number: 1, text }, { page_number: 2, text: null }];
+    await form.onAnalyze(text, 'IMAGE', 'https://images.example.test/account.png');
+    await form.onAnalyze(longText);
+    await form.onAnalyze(longText, 'IMAGE');
+    await form.onAnalyzePages(pages);
     assert.deepEqual(calls.routes, []);
-    assert.deepEqual(calls.trials, []);
+    assert.deepEqual(calls.trialExtractions, [[file]]);
+    assert.deepEqual(calls.trials, [[text, 'IMAGE']]);
+    assert.deepEqual(JSON.parse(JSON.stringify(calls.trialDocuments)), [
+        { text: longText }, { pages: [{ page_number: 1, text: longText }] }, { pages },
+    ]);
+    assert.equal(calls.extractions.length, 0);
+    assert.equal(calls.detections, 0);
     assert.equal(calls.documents.length, 0);
+    assert.equal(calls.profileRefreshes, 0);
+});
+
+test('guest document result remains visible after exhausting the trial quota', () => {
+    const result = { segments: [] };
+    const { form, card, documentCard } = home({ user: null, ready: true }, {}, {
+        remaining: 0, mode: 'document', documentResult: result,
+    });
+    assert.equal(card, undefined);
+    assert.equal(form.trialRemaining, 0);
+    assert.equal(documentCard.result, result);
+    assert.equal(documentCard.trial, true);
+    assert.equal(documentCard.canAct, false);
+    assert.equal(documentCard.onRequestExplanation, undefined);
 });
 
 test('document coverage card explains a missing page even when every submitted word was scored', () => {
@@ -778,6 +890,29 @@ test('authenticated image upload delegates once to the OCR hook and uses its ext
     assert.ok(hooks.updates.some(update => update.value === extracted));
 });
 
+test('guest form allows image OCR with slots and disables processing without confirmed quota', async () => {
+    const file = Object.assign(new Blob(['image'], { type: 'image/png' }), { name: 'berita.png' });
+    for (const trialRemaining of [3, null, 0]) {
+        const hooks = reactHooks(['image']);
+        const Form = load('components/detector/NewsInputForm.tsx', {
+            react: hooks,
+            '@/components/detector/CameraCapture': { default: 'CameraCapture' },
+            '@/components/detector/MultiImageOcrForm': { default: 'MultiImageOcrForm' },
+        }, { URL: { createObjectURL: () => 'blob:test-image', revokeObjectURL() {} } }).default;
+        let reads = 0;
+        const nodes = [...elements(Form({ loading: false, blocked: false, trialRemaining, ocrLoading: false,
+            onExtractImage: async () => { reads++; return null; },
+            onAnalyze: async () => {}, onAnalyzePages: async () => {},
+        }))];
+        const input = nodes.find(node => node.type === 'input' && node.props.type === 'file');
+        assert.equal(input.props.disabled, trialRemaining !== 3);
+        assert.equal(nodes.find(node => node.type === 'MultiImageOcrForm').props.disabled, trialRemaining !== 3);
+        assert.equal(nodes.some(node => node.type === 'CameraCapture'), false);
+        await input.props.onChange({ target: { files: [file] } });
+        assert.equal(reads, trialRemaining === 3 ? 1 : 0);
+    }
+});
+
 test('homepage forwards edited IMAGE input and server image URL, then refreshes counts once', async () => {
     const { tree, form, formElement, calls, extractImage } = home({
         user: { id: 'account-A', name: 'Test User', role: 'USER' }, ready: true,
@@ -869,6 +1004,22 @@ test('an explicitly scoped auth request keeps its original header after storage 
         return { status: 200, data: {}, config };
     };
     await apiClient.get('/api/v1/auth/me', { headers: { Authorization: 'Bearer token-original-account' } });
+});
+
+test('guest OCR and jobs use the local proxy without an account token', async () => {
+    const { apiClient } = load('lib/apiClient.ts', {}, {
+        process: { env: { NEXT_PUBLIC_API_URL: 'http://127.0.0.1:8000' } },
+        window: {}, localStorage: { getItem: () => 'old-account-token' },
+    });
+    apiClient.defaults.adapter = async config => {
+        assert.equal(config.baseURL, '/');
+        assert.equal(config.headers.get('Authorization'), undefined);
+        return { status: 200, data: {}, config };
+    };
+    const headers = { Authorization: 'Bearer old-account-token' };
+    await apiClient.post('/api/v1/trial/image', null, { headers });
+    await apiClient.post('/api/v1/trial/document', null, { headers });
+    await apiClient.get('/api/v1/trial/jobs/804a95bc-af9c-42c9-af85-3cd9e2c25840', { headers });
 });
 
 test('anonymous 401 and wrong login preserve the public page and other session state', async () => {

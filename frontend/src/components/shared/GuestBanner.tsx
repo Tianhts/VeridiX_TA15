@@ -13,7 +13,7 @@ export default function GuestBanner({ remaining, quotaError, onRetry }: GuestBan
     const message = quotaError ? "Sisa percobaan belum bisa diperiksa."
         : remaining === null ? "Memeriksa sisa percobaan…"
         : exhausted ? "Tiga percobaan telah digunakan. Masuk atau daftar untuk melanjutkan."
-        : `Tersisa ${remaining} dari 3 percobaan analisis teks.`;
+        : `Tersisa ${remaining} dari 3 percobaan analisis.`;
 
     return (
         <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2 rounded-2xl border border-emerald-800/70 bg-emerald-950 p-3 shadow-xs md:p-4">

@@ -35,7 +35,7 @@ function requestEndpoint(url: unknown): string | null {
 }
 
 function isGuestTrialEndpoint(path: string | null) {
-    return path === "/api/v1/trial/session" || path === "/api/v1/trial/text";
+    return /^\/api\/v1\/trial\/(?:session|text|image|document|jobs\/[a-f\d-]+)$/i.test(path ?? "");
 }
 
 // 1. REQUEST INTERCEPTOR (Ganti blok baris ~33–43)
@@ -50,9 +50,10 @@ apiClient.interceptors.request.use(
     (config) => {
         const url = config.url || "";
         const isGuestTrial = isGuestTrialEndpoint(requestEndpoint(url));
-        if (isGuestTrial && USE_LOCAL_TRIAL_PROXY) {
+        if (isGuestTrial) {
+            config.headers.delete("Authorization");
             // Pakai proxy Next agar cookie tamu mengikuti origin browser lokal.
-            config.baseURL = "/";
+            if (USE_LOCAL_TRIAL_PROXY) config.baseURL = "/";
         }
         // Endpoint publik tidak perlu membawa JWT lama; /auth/google/link & /challenge tetap boleh bawa token
         const isPublicAuth =
@@ -75,11 +76,12 @@ apiClient.interceptors.response.use(
     (response) => response,
     (error) => {
         const reqUrl = error.config?.url || "";
+        const isGuestTrialRequest = isGuestTrialEndpoint(requestEndpoint(reqUrl));
         // Kecualikan /auth/google agar gagal login Google tidak menghapus sesi lain
         const isLoginRequest = reqUrl.includes("/auth/login") || reqUrl.endsWith("/auth/google");
 
         // Bersihkan sesi yang ditolak; halaman publik tetap dapat dibuka.
-        if (error.response?.status === 401 && !isLoginRequest && typeof window !== "undefined") {
+        if (error.response?.status === 401 && !isLoginRequest && !isGuestTrialRequest && typeof window !== "undefined") {
             const token = localStorage.getItem("token");
             const authorization = error.config?.headers?.Authorization;
             // Respons request lama tidak boleh menghapus sesi login yang lebih baru.
@@ -128,15 +130,14 @@ apiClient.interceptors.response.use(
             const isAdminReportRequest = diagnostic.method === "GET" && diagnostic.endpoint === "/api/v1/admin/reports/export";
             const isAdminStatsRequest = diagnostic.method === "GET" &&
                 (diagnostic.endpoint === "/api/v1/admin/stats" || diagnostic.endpoint === "/api/v1/admin/trials");
-            const isGuestTrialRequest = diagnostic.method === "POST" && isGuestTrialEndpoint(diagnostic.endpoint);
             const isSessionCheck = diagnostic.method === "GET" && diagnostic.endpoint === "/api/v1/auth/me";
             const handledServiceFailure = ((isOcrRequest || isAdminNotificationRequest || isUserNotificationRequest || isAdminReportRequest || isAdminStatsRequest || isGuestTrialRequest || isSessionCheck || isModelJobStart || isModelJobPoll) &&
                 ((status >= 500 && status <= 599) || getApiConnectionMessage(error) !== null)) ||
-                (isGuestTrialRequest && (status === 409 || status === 429)) ||
+                (isGuestTrialRequest && (status === 404 || status === 409 || status === 429)) ||
                 (isLimeRequest && status === 503) ||
                 (isModelJobPoll && status === 404) ||
                 (isAdminReportRequest && (status === 403 || status === 404));
-            if (status === 400 || status === 422 || expectedDocumentResponse || (isOcrRequest && status === 413)) {
+            if (status === 400 || status === 422 || expectedDocumentResponse || ((isOcrRequest || isGuestTrialRequest) && status === 413)) {
                 console.warn("[API Validation]:", diagnostic);
             } else if (handledServiceFailure) {
                 // Tampilan fitur menampilkan kegagalan; pertahankan diagnostik tanpa overlay Next.

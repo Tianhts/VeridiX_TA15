@@ -33,6 +33,7 @@ const PAGE_STATUS = {
 type MultiImageOcrFormProps = {
     active: boolean;
     disabled: boolean;
+    trial?: boolean;
     ocrLoading: boolean;
     loginRequired: boolean;
     onRequireLogin: () => void;
@@ -52,7 +53,7 @@ function confirmedText(page: Page): string | null {
 }
 
 export default function MultiImageOcrForm({
-    active, disabled, ocrLoading, loginRequired, onRequireLogin, onExtractImage, onAnalyzePages,
+    active, disabled, trial = false, ocrLoading, loginRequired, onRequireLogin, onExtractImage, onAnalyzePages,
 }: MultiImageOcrFormProps) {
     const [pages, setPages] = useState<Page[]>([]);
     const [reading, setReading] = useState(false);
@@ -335,7 +336,11 @@ export default function MultiImageOcrForm({
                         <p className="rounded-xl border border-amber-200 bg-amber-50 px-3 py-3 text-xs leading-relaxed text-amber-900">Analisis parsial akan melewati halaman tanpa teks. Teks dari dua sisi halaman yang hilang akan dinilai terpisah.</p>
                     )}
                     <div className="space-y-3 border-t border-emerald-200/70 pt-4">
-                        <p className="flex items-start gap-2 text-xs leading-relaxed text-slate-600"><Info aria-hidden="true" className="mt-0.5 h-4 w-4 shrink-0 text-emerald-700" />Periksa teks OCR dan urutan halaman. Segmen yang berhasil dinilai masuk ke Riwayat Saya dan dapat diberi masukan.</p>
+                        <p className="flex items-start gap-2 text-xs leading-relaxed text-slate-600">
+                            <Info aria-hidden="true" className="mt-0.5 h-4 w-4 shrink-0 text-emerald-700" />
+                            {trial ? "Hasil analisis tersedia selama halaman terbuka."
+                                : "Periksa teks OCR dan urutan halaman. Segmen yang berhasil dinilai masuk ke Riwayat Saya dan dapat diberi masukan."}
+                        </p>
                         <button type="button" disabled={controlsDisabled || !ready || loginRequired} onClick={analyze} className="w-full rounded-2xl border border-emerald-700 bg-gradient-to-r from-emerald-900 to-emerald-700 px-4 py-3.5 text-sm font-semibold text-white shadow-sm transition enabled:hover:from-emerald-950 enabled:hover:to-emerald-800 focus-visible:outline-none focus-visible:ring-4 focus-visible:ring-emerald-500/25 disabled:cursor-not-allowed disabled:border-emerald-200 disabled:from-emerald-100 disabled:to-emerald-100 disabled:text-emerald-800/50 disabled:shadow-none">
                             {partial ? "Analisis halaman tersedia (parsial)" : "Analisis semua halaman"}
                         </button>

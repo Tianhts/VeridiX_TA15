@@ -1,11 +1,15 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { apiClient, getApiConnectionMessage } from "@/lib/apiClient";
-import { isUsableTrialResponse, type DetectionResult } from "@/types/detector";
+import { ModelJobError, runModelJob, useImageExtraction } from "@/hooks/useDetection";
+import { isUsableTrialResponse, type DetectionResult, type InputSourceType } from "@/types/detector";
+import { isUsableDocumentResult, type DocumentAnalysisRequest, type DocumentAnalysisResult } from "@/types/document-analysis";
 
 const TRIAL_LIMIT = 3;
 const emptyTrial = {
     remaining: null as number | null,
     result: null as DetectionResult | null,
+    documentResult: null as DocumentAnalysisResult | null,
+    mode: null as "claim" | "document" | null,
     loading: false,
     quotaError: false,
     error: null as string | null,
@@ -15,8 +19,27 @@ type TrialScope = {
     revision: number;
     controller: AbortController;
     busy: boolean;
-    retry?: { text: string; id: string };
+    retry?: { key: string; id: string };
 };
+
+type TrialAnalysis =
+    | { mode: "claim"; payload: { text: string; input_type: InputSourceType } }
+    | { mode: "document"; payload: DocumentAnalysisRequest };
+
+function trialFailure(error: unknown) {
+    const response = (error as { response?: { status?: number; data?: { detail?: unknown } } } | null)?.response;
+    const detail = response?.data?.detail;
+    const structured = typeof detail === "object" && detail !== null
+        ? detail as { code?: unknown; message?: unknown; quota?: unknown } : null;
+    const message = typeof detail === "string" ? detail : structured?.message;
+    return {
+        code: structured?.code,
+        status: response?.status ?? 500,
+        remaining: readRemaining(structured?.quota),
+        message: getApiConnectionMessage(error) ?? (error instanceof ModelJobError ? error.message
+            : typeof message === "string" ? message : null),
+    };
+}
 
 function readRemaining(value: unknown): number | null {
     const quota = value as { limit?: unknown; remaining?: unknown } | null;
@@ -57,7 +80,8 @@ export function useGuestTrial(revision: number | null) {
 
     const update = useCallback((scope: TrialScope, patch: Partial<typeof emptyTrial>) => {
         if (active.current !== scope || scope.controller.signal.aborted) return;
-        setState(previous => ({ ...emptyTrial, ...(previous.revision === scope.revision ? previous : {}),
+        setState(previous => scope.controller.signal.aborted ? previous : ({
+            ...emptyTrial, ...(previous.revision === scope.revision ? previous : {}),
             ...patch, revision: scope.revision }));
     }, []);
 
@@ -78,39 +102,64 @@ export function useGuestTrial(revision: number | null) {
         return () => scope.controller.abort();
     }, [revision, loadQuota]);
 
-    const analyze = async (text: string) => {
+    const updateQuotaFromFailure = (scope: TrialScope, failure: ReturnType<typeof trialFailure>) => {
+        if (failure.code === "GUEST_TRIAL_SESSION_REQUIRED") update(scope, { remaining: null, quotaError: true });
+        else if (failure.remaining !== null) update(scope, { remaining: failure.remaining, quotaError: false });
+    };
+
+    const readyScope = () => {
         const scope = active.current;
         if (!scope || scope.revision !== revision || scope.busy || scope.controller.signal.aborted ||
-            view.remaining === null || view.remaining === 0) return;
+            view.remaining === null || view.remaining === 0) return null;
+        return scope;
+    };
+
+    const ocr = useImageExtraction({ revision, onRequestError: error => {
+        const failure = trialFailure(error);
+        const scope = active.current;
+        if (scope?.revision === revision) updateQuotaFromFailure(scope, failure);
+        return failure.message;
+    } });
+
+    const runAnalysis = async (analysis: TrialAnalysis) => {
+        const scope = readyScope();
+        if (!scope || ocr.ocrLoading) return;
         scope.busy = true;
         update(scope, { loading: true, error: null });
         try {
-            if (scope.retry?.text !== text) scope.retry = { text, id: trialRequestId() };
-            const { data } = await apiClient.post<{ quota?: unknown }>("/api/v1/trial/text", {
-                request_id: scope.retry.id, text,
-            }, { withCredentials: true, signal: scope.controller.signal, timeout: 180000 });
-            const remaining = readRemaining(data?.quota);
-            if (remaining === null || !isUsableTrialResponse(data)) {
-                update(scope, { error: "Respons analisis tamu tidak valid. Silakan coba lagi." });
-                return;
+            const signal = scope.controller.signal;
+            const key = JSON.stringify(analysis);
+            if (scope.retry?.key !== key) scope.retry = { key, id: trialRequestId() };
+            const payload = { request_id: scope.retry.id, ...analysis.payload };
+            if (analysis.mode === "document") {
+                const data = await runModelJob("/api/v1/trial/document", payload, signal, true) as {
+                    document?: unknown; quota?: unknown;
+                } | null;
+                const remaining = readRemaining(data?.quota);
+                if (remaining === null || !isUsableDocumentResult(data?.document, analysis.payload) ||
+                    data.document.segments.some(segment => segment.explanation_token != null)) {
+                    throw new ModelJobError("Cakupan analisis tamu tidak dapat dikonfirmasi.");
+                }
+                update(scope, { remaining, documentResult: data.document, result: null, mode: "document" });
+            } else {
+                const { data } = await apiClient.post<{ quota?: unknown }>("/api/v1/trial/text", payload,
+                    { withCredentials: true, signal, timeout: 180000 });
+                const remaining = readRemaining(data?.quota);
+                if (remaining === null || !isUsableTrialResponse(data, analysis.payload.input_type)) {
+                    throw new ModelJobError("Respons analisis tamu tidak valid. Silakan coba lagi.");
+                }
+                update(scope, { remaining, result: data, documentResult: null, mode: "claim" });
             }
             scope.retry = undefined;
-            update(scope, { remaining, result: data });
         } catch (error: unknown) {
-            const response = (error as { response?: { status?: number; data?: { detail?: unknown } } } | null)?.response;
-            const detail = response?.data?.detail as string | { code?: unknown; message?: unknown; quota?: unknown } | null;
-            const code = typeof detail === "object" ? detail?.code : undefined;
-            const message = typeof detail === "string" ? detail : detail?.message;
-            const needsSession = code === "GUEST_TRIAL_SESSION_REQUIRED";
-            if (code === "GUEST_TRIAL_FAILED" || code === "GUEST_TRIAL_BUSY" ||
-                ((response?.status ?? 500) < 500 && !needsSession && code !== "GUEST_TRIAL_PENDING")) {
+            const failure = trialFailure(error);
+            const { code, status } = failure;
+            if ((error instanceof ModelJobError && error.failed) || code === "GUEST_TRIAL_FAILED" || code === "GUEST_TRIAL_BUSY" ||
+                (status < 500 && status !== 404 && code !== "GUEST_TRIAL_SESSION_REQUIRED" && code !== "GUEST_TRIAL_PENDING")) {
                 scope.retry = undefined;
             }
-            update(scope, {
-                remaining: needsSession ? null : readRemaining(typeof detail === "object" ? detail?.quota : null) ?? view.remaining,
-                quotaError: needsSession,
-                error: getApiConnectionMessage(error) ?? (typeof message === "string" ? message : "Analisis tamu gagal. Silakan coba lagi."),
-            });
+            updateQuotaFromFailure(scope, failure);
+            update(scope, { error: failure.message ?? "Analisis tamu gagal. Silakan coba lagi." });
         } finally {
             scope.busy = false;
             update(scope, { loading: false });
@@ -122,5 +171,17 @@ export function useGuestTrial(revision: number | null) {
         if (scope && scope.revision === revision && !scope.controller.signal.aborted) void loadQuota(scope);
     };
 
-    return { ...view, analyze, retryQuota };
+    const analyze = (text: string, input_type: InputSourceType = "TEXT") =>
+        runAnalysis({ mode: "claim", payload: { text, input_type } });
+
+    const analyzeDocument = (payload: DocumentAnalysisRequest) => runAnalysis({ mode: "document",
+        payload: payload.pages ? { pages: payload.pages } : { text: payload.text },
+    });
+
+    const extractTextFromImage: typeof ocr.extractTextFromImage = async (...args) => {
+        if (!readyScope()) return null;
+        return ocr.extractTextFromImage(...args);
+    };
+
+    return { ...view, ...ocr, analyze, analyzeDocument, extractTextFromImage, retryQuota };
 }

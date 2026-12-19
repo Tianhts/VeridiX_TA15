@@ -16,8 +16,8 @@ const MAX_POLL_FAILURES = 3;
 
 type AnalysisMode = "claim" | "document";
 
-class ModelJobError extends Error {
-    constructor(message: string, readonly status?: number) {
+export class ModelJobError extends Error {
+    constructor(message: string, readonly status?: number, readonly failed = false) {
         super(message);
     }
 }
@@ -46,12 +46,14 @@ function waitForModelPoll(signal: AbortSignal) {
     });
 }
 
-async function runModelJob(url: string, body: unknown, signal: AbortSignal): Promise<unknown> {
-    const config = { signal, timeout: MODEL_JOB_REQUEST_TIMEOUT_MS };
-    const started = await apiClient.post<{ job_id?: unknown }>(url, body, {
-        ...config, params: { background: true },
-    });
-    if (started.status !== 202) return started.data;
+export async function runModelJob(url: string, body: unknown, signal: AbortSignal, guest = false): Promise<unknown> {
+    const config = { signal, timeout: MODEL_JOB_REQUEST_TIMEOUT_MS, ...(guest ? { withCredentials: true } : {}) };
+    const started = await apiClient.post<{ job_id?: unknown }>(url, body,
+        guest ? config : { ...config, params: { background: true } });
+    if (started.status !== 202) {
+        if (guest) throw new ModelJobError("Respons penerimaan analisis tamu tidak valid.");
+        return started.data;
+    }
 
     const jobId = started.data?.job_id;
     if (typeof jobId !== "string" || !/^[a-f\d]{8}-[a-f\d]{4}-[a-f\d]{4}-[a-f\d]{4}-[a-f\d]{12}$/i.test(jobId)) {
@@ -64,7 +66,7 @@ async function runModelJob(url: string, body: unknown, signal: AbortSignal): Pro
         if (signal.aborted) return null;
         let data: { job_id?: unknown; status?: unknown; error_status?: unknown; message?: unknown; result?: unknown };
         try {
-            ({ data } = await apiClient.get(`/api/v1/detect/jobs/${jobId}`, config));
+            ({ data } = await apiClient.get(`/api/v1/${guest ? "trial" : "detect"}/jobs/${jobId}`, config));
         } catch (error: unknown) {
             const { status } = responseDetails(error);
             const connectionInterrupted = status === 502 || status === 503 || status === 504 ||
@@ -81,6 +83,7 @@ async function runModelJob(url: string, body: unknown, signal: AbortSignal): Pro
             throw new ModelJobError(
                 typeof data.message === "string" && data.message.trim() ? data.message : "Pekerjaan gagal diproses.",
                 typeof data.error_status === "number" ? data.error_status : undefined,
+                true,
             );
         }
         if (data.status !== "queued" && data.status !== "processing") {
@@ -128,9 +131,7 @@ export function useDetection(ownerId?: string | null) {
     const [analysisContext, setAnalysisContext] = useState<{ mode: AnalysisMode; ownerId: typeof ownerId } | null>(null);
     const [error, setError] = useState<string | null>(null);
 
-    // State khusus OCR agar tidak mengganggu state deteksi model
-    const [ocrLoading, setOcrLoading] = useState<boolean>(false);
-    const [ocrError, setOcrError] = useState<string | null>(null);
+    const ocr = useImageExtraction();
 
     // State penjelasan LIME dipisah dari klasifikasi
     const [limeLoading, setLimeLoading] = useState<boolean>(false);
@@ -144,8 +145,6 @@ export function useDetection(ownerId?: string | null) {
     const detectAbortRef = useRef<AbortController | null>(null);
     const limeBusyRef = useRef(false);       // cegah permintaan LIME ganda
     const limeAbortRef = useRef<AbortController | null>(null);
-    const ocrGenRef = useRef(0);
-    const ocrAbortRef = useRef<AbortController | null>(null);
 
     useEffect(() => () => {
         detectGenRef.current++;
@@ -154,8 +153,6 @@ export function useDetection(ownerId?: string | null) {
         activeDocumentRef.current = null;
         limeAbortRef.current?.abort();
         limeAbortRef.current = null;
-        ocrGenRef.current++;
-        ocrAbortRef.current?.abort();
     }, []);
 
     const clearExplanations = () => {
@@ -350,12 +347,65 @@ export function useDetection(ownerId?: string | null) {
         }
     };
 
+    const reset = () => {
+        detectGenRef.current++;
+        detectAbortRef.current?.abort();
+        detectAbortRef.current = null;
+        activeIdRef.current = null;
+        activeDocumentRef.current = null;
+        clearExplanations();
+        setResult(null);
+        setDocumentResult(null);
+        setAnalysisContext(null);
+        setError(null);
+        setLoading(false);
+        ocr.cancelImageExtraction();
+    };
+
+    return {
+        detectText,
+        detectDocument,
+        ...ocr,
+        requestExplanation,
+        requestDocumentExplanation,
+        reset,
+        analysisMode: visibleAnalysis ? analysisContext?.mode ?? null : null,
+        loading: visibleAnalysis && loading,
+        result: visibleAnalysis ? result : null,
+        documentResult: visibleAnalysis ? documentResult : null,
+        error: visibleAnalysis ? error : null,
+        limeLoading: visibleAnalysis && limeLoading,
+        limeError: visibleAnalysis ? limeError : null,
+        documentExplanations: visibleAnalysis ? documentExplanations : {},
+        documentExplanationLoadingFor: visibleAnalysis ? documentExplanationLoadingFor : null,
+        documentExplanationError: visibleAnalysis ? documentExplanationError : null,
+    };
+}
+
+export function useImageExtraction(trial?: {
+    revision: number | null;
+    onRequestError: (error: unknown) => string | null;
+}) {
+    const revision = trial?.revision;
+    const [state, setState] = useState({ revision, loading: false, error: null as string | null });
+    const ocrGenRef = useRef(0);
+    const ocrAbortRef = useRef<AbortController | null>(null);
+
+    useEffect(() => () => {
+        ocrGenRef.current++;
+        ocrAbortRef.current?.abort();
+    }, [revision]);
+
+    const update = (patch: Partial<Pick<typeof state, "loading" | "error">>) => {
+        setState(previous => ({ loading: false, error: null, ...(previous.revision === revision ? previous : {}),
+            ...patch, revision }));
+    };
+
     const cancelImageExtraction = (clearError = true) => {
         ocrGenRef.current++;
         ocrAbortRef.current?.abort();
         ocrAbortRef.current = null;
-        setOcrLoading(false);
-        if (clearError) setOcrError(null);
+        update(clearError ? { loading: false, error: null } : { loading: false });
     };
 
     // Ekstraksi hanya menghasilkan teks editor; verdict tetap melalui detectText.
@@ -377,18 +427,18 @@ export function useDetection(ownerId?: string | null) {
             return null;
         }
         externalSignal?.addEventListener("abort", cancelFromForm, { once: true });
-        setOcrLoading(true);
-        if (!onFailure) setOcrError(null);
+        update(onFailure ? { loading: true } : { loading: true, error: null });
         const reportFailure = (message: string) => {
             if (onFailure) onFailure(message);
-            else setOcrError(message);
+            else update({ error: message });
         };
         try {
             const formData = new FormData();
             formData.append("file", file);
 
-            const response = await apiClient.post<OCRResponse>("/api/v1/detect/image", formData, {
+            const response = await apiClient.post<OCRResponse>(trial ? "/api/v1/trial/image" : "/api/v1/detect/image", formData, {
                 headers: { "Content-Type": undefined },
+                ...(trial ? { withCredentials: true } : {}),
                 signal: controller.signal,
                 timeout: OCR_TIMEOUT_MS,
             });
@@ -403,51 +453,21 @@ export function useDetection(ownerId?: string | null) {
             return response.data;
         } catch (error: unknown) {
             if (gen !== ocrGenRef.current || controller.signal.aborted || isCancel(error)) return null;
-            reportFailure(ocrErrorMessage(error));
+            reportFailure(trial?.onRequestError(error) || ocrErrorMessage(error));
             return null;
         } finally {
             externalSignal?.removeEventListener("abort", cancelFromForm);
             if (gen === ocrGenRef.current) {
                 ocrAbortRef.current = null;
-                setOcrLoading(false);
+                update({ loading: false });
             }
         }
     };
 
-    const reset = () => {
-        detectGenRef.current++;
-        detectAbortRef.current?.abort();
-        detectAbortRef.current = null;
-        activeIdRef.current = null;
-        activeDocumentRef.current = null;
-        clearExplanations();
-        setResult(null);
-        setDocumentResult(null);
-        setAnalysisContext(null);
-        setError(null);
-        setLoading(false);
-        cancelImageExtraction();
-    };
-
     return {
-        detectText,
-        detectDocument,
         extractTextFromImage,
         cancelImageExtraction,
-        requestExplanation,
-        requestDocumentExplanation,
-        reset,
-        analysisMode: visibleAnalysis ? analysisContext?.mode ?? null : null,
-        loading: visibleAnalysis && loading,
-        result: visibleAnalysis ? result : null,
-        documentResult: visibleAnalysis ? documentResult : null,
-        error: visibleAnalysis ? error : null,
-        ocrLoading,
-        ocrError,
-        limeLoading: visibleAnalysis && limeLoading,
-        limeError: visibleAnalysis ? limeError : null,
-        documentExplanations: visibleAnalysis ? documentExplanations : {},
-        documentExplanationLoadingFor: visibleAnalysis ? documentExplanationLoadingFor : null,
-        documentExplanationError: visibleAnalysis ? documentExplanationError : null,
+        ocrLoading: state.revision === revision && state.loading,
+        ocrError: state.revision === revision ? state.error : null,
     };
 }
