@@ -7,7 +7,7 @@ from tempfile import TemporaryDirectory
 from threading import Event
 from time import monotonic, sleep
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 from uuid import uuid4
 
 from fastapi import HTTPException
@@ -27,6 +27,15 @@ SESSION = "/api/v1/trial/session"
 ANALYZE = "/api/v1/trial/text"
 IMAGE = "/api/v1/trial/image"
 DOCUMENT = "/api/v1/trial/document"
+EXPLAIN = "/api/v1/trial/explain"
+
+
+def lime_result(text):
+    return {
+        "explanation_available": True,
+        "teks_dijelaskan": text,
+        "tokens": [{"word": "Presiden", "weight": 0.125, "influence": "KE_HOAKS"}],
+    }
 
 
 class TestGuestTrials(unittest.TestCase):
@@ -52,6 +61,11 @@ class TestGuestTrials(unittest.TestCase):
             detection, "check_political_domain", return_value=(True, "kebijakan", []),
         ))
         self.model = self.enterContext(patch.object(detection, "_classify_without_lime", return_value=valid_result(1)))
+        self.predictor = Mock()
+        self.predictor.document_model_identity.return_value = "model-fixture"
+        self.predictor.explain_text.return_value = lime_result(TEXT)
+        self.predictor.explain_document_segment.return_value = lime_result(TEXT)
+        self.enterContext(patch("src.ml.inference.get_predictor", return_value=self.predictor))
 
     def analyze(self, text=TEXT, *, request_id=None, **extra):
         return self.client.post(ANALYZE, json={"text": text, "request_id": str(request_id or uuid4()), **extra})
@@ -73,6 +87,9 @@ class TestGuestTrials(unittest.TestCase):
                 return job
             sleep(0.01)
         self.fail("Pekerjaan uji coba belum selesai.")
+
+    def submit_explanation(self, text, token, *, client=None):
+        return (client or self.client).post(EXPLAIN, json={"text": text, "explanation_token": token})
 
     def test_three_analyses_keep_cookie_and_reject_fourth_before_inference(self):
         self.assertEqual(self.analyze().json()["detail"]["code"], "GUEST_TRIAL_SESSION_REQUIRED")
@@ -269,11 +286,21 @@ class TestGuestTrials(unittest.TestCase):
             self.assertEqual(document["status"], "parsial")
             self.assertEqual(document["missing_pages"], [2])
             self.assertEqual(len(document["segments"]), 2)
-            self.assertTrue(all(segment["detection_id"] is None and segment["explanation_token"] is None
+            self.assertTrue(all(segment["detection_id"] is None and isinstance(segment["explanation_token"], str)
                                 for segment in document["segments"]))
             self.assertEqual(self.client.post(DOCUMENT, json=payload).json(), receipt.json())
             self.assertEqual(self.client.post(DOCUMENT, json={**payload, "request_id": str(uuid4())}).status_code, 429)
             compute.assert_called_once()
+
+        segment = document["segments"][0]
+        explanation = self.submit_explanation(segment["text"], segment["explanation_token"])
+        self.assertEqual(explanation.status_code, 202, explanation.text)
+        explained = self.wait_for_job(f"/api/v1/trial/jobs/{explanation.json()['job_id']}")
+        self.assertEqual(explained["status"], "completed")
+        self.assertEqual(explained["result"]["explanation"], lime_result(TEXT))
+        self.predictor.explain_document_segment.assert_called_once_with(TEXT, 40)
+        self.predictor.explain_text.assert_not_called()
+        self.assertEqual(self.client.post(SESSION).json()["remaining"], 0)
 
     def test_document_queue_rejection_and_no_scored_segments_release_slot(self):
         jobs = self.install_jobs()
@@ -298,3 +325,61 @@ class TestGuestTrials(unittest.TestCase):
         self.assertIsNone(failed["result"])
         self.assertNotIn("private test", failed["message"])
         self.assertEqual(self.client.post(SESSION).json()["remaining"], 3)
+
+    def test_claim_lime_uses_original_text_and_reuses_job_after_quota_exhausted(self):
+        self.install_jobs()
+        self.client.post(SESSION)
+        self.analyze()
+        self.analyze()
+        prepared = TEXT.lower()
+        self.model.return_value = {**valid_result(1), "teks_dinilai": prepared}
+        self.predictor.explain_text.return_value = lime_result(prepared)
+        image = self.analyze(input_type="IMAGE").json()
+        self.assertEqual(image["quota"]["remaining"], 0)
+        claim = image["data"]
+        self.assertIsNone(claim["explanation"])
+        self.assertIsInstance(claim["explanation_token"], str)
+
+        response = self.submit_explanation(claim["input_text"], claim["explanation_token"])
+        self.assertEqual(response.status_code, 202, response.text)
+        explained = self.wait_for_job(f"/api/v1/trial/jobs/{response.json()['job_id']}")
+        self.assertEqual(explained["status"], "completed")
+        self.assertEqual(explained["result"]["explanation"], lime_result(prepared))
+        self.assertEqual(self.submit_explanation(TEXT, claim["explanation_token"]).json(), response.json())
+        self.predictor.explain_text.assert_called_once_with(TEXT)
+        self.assertEqual(self.client.post(SESSION).json()["remaining"], 0)
+
+    def test_guest_lime_rejects_wrong_owner_text_signature_expiry_and_model(self):
+        self.install_jobs()
+        self.client.post(SESSION)
+        token = self.analyze().json()["data"]["explanation_token"]
+        header, payload, signature = token.split(".")
+        invalid_signature = ("B" if signature.startswith("A") else "A") + signature[1:]
+        self.assertEqual(self.submit_explanation(TEXT, f"{header}.{payload}.{invalid_signature}").status_code, 404)
+        self.assertEqual(self.submit_explanation(TEXT.lower(), token).status_code, 404)
+        other = TestClient(self.app, base_url="https://testserver")
+        self.addCleanup(other.close)
+        other.post(SESSION)
+        self.assertEqual(self.submit_explanation(TEXT, token, client=other).status_code, 404)
+
+        with patch.object(routes.trial_explanations, "_TTL", -timedelta(minutes=1)):
+            expired = self.analyze().json()["data"]["explanation_token"]
+        self.assertEqual(self.submit_explanation(TEXT, expired).status_code, 409)
+        self.predictor.document_model_identity.return_value = "model-changed"
+        self.assertEqual(self.submit_explanation(TEXT, token).status_code, 409)
+        self.predictor.document_model_identity.return_value = None
+        self.assertIsNone(self.analyze().json()["data"]["explanation_token"])
+        self.predictor.explain_text.assert_not_called()
+
+    def test_claim_lime_rejects_explanation_for_another_preprocessed_input(self):
+        self.install_jobs()
+        self.client.post(SESSION)
+        claim = self.analyze().json()["data"]
+        self.predictor.explain_text.return_value = lime_result(TEXT.lower())
+        response = self.submit_explanation(claim["input_text"], claim["explanation_token"])
+        self.assertEqual(response.status_code, 202)
+        failed = self.wait_for_job(f"/api/v1/trial/jobs/{response.json()['job_id']}")
+        self.assertEqual(failed["status"], "failed")
+        self.assertEqual(failed["error_status"], 502)
+        self.assertIsNone(failed["result"])
+        self.assertEqual(self.client.post(SESSION).json()["remaining"], 2)

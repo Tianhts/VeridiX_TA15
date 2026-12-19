@@ -115,6 +115,12 @@ Masuk ulang atau berpindah hasil membatalkan pemantauan di browser. Backend dapa
 
 Pada 8 Desember 2026, pengujian ASGI lokal terisolasi dengan autentikasi tiruan dan checkpoint asli mengirim satu naskah uji. POST analisis mengembalikan `202` dalam 0,009 detik dan satu segmen lengkap terbaca setelah sekitar 14 detik. POST LIME mengembalikan `202` dalam 0,003 detik dan hasil terbaca setelah sekitar 94 detik. Hasil memuat delapan bobot valid dengan 200 sampel. Permintaan ulang segmen memperoleh ID yang sama. Durasi terminal mencakup interval pemantauan uji. Pengujian dilakukan tanpa perangkat HP atau Dev Tunnel.
 
+### 6.2 LIME untuk tamu
+
+`POST /api/v1/trial/explain` menerima teks klaim atau segmen dan `explanation_token` yang diterbitkan saat penilaian berhasil. Backend memeriksa sesi browser, teks, masa berlaku izin, dan identitas model. Pekerjaan LIME memakai antrean dan lock model yang sama. `GET /api/v1/trial/jobs/{job_id}` mengembalikan hasil kepada sesi tamu pemilik. Pengiriman yang sama menggunakan kembali pekerjaan saat tersedia di memori.
+
+LIME tamu tetap tersedia untuk hasil ketiga setelah kuota habis. Penjelasan terikat pada hasil yang masih tampil dan tersedia sementara melalui pekerjaan. Riwayat deteksi dan masukan memakai jalur akun.
+
 ## 7. Penyorotan dan konsensus yang jujur
 
 - Pencocokan mempertahankan kapitalisasi serta kata Unicode. `Presiden` dan `presiden` dapat menjadi fitur berbeda dan tidak digabung lewat lowercase.

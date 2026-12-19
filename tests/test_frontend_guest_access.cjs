@@ -664,17 +664,65 @@ test('home routes guest uploads and document analyses without account history or
     assert.equal(calls.profileRefreshes, 0);
 });
 
-test('guest document result remains visible after exhausting the trial quota', () => {
-    const result = { segments: [] };
+test('guest document result and LIME controls remain available after exhausting the trial quota', async () => {
+    const segment = { start_char: 0, explanation_token: 'guest-segment-token' };
+    const result = { segments: [segment] };
+    const explanations = { 0: { tokens: [] } };
+    const explanationError = { startChar: 0, message: 'Penjelasan segmen gagal.' };
+    const requested = [];
     const { form, card, documentCard } = home({ user: null, ready: true }, {}, {
         remaining: 0, mode: 'document', documentResult: result,
+        documentExplanations: explanations, documentExplanationLoadingFor: 0, documentExplanationError: explanationError,
+        requestDocumentExplanation: async value => requested.push(value),
     });
     assert.equal(card, undefined);
     assert.equal(form.trialRemaining, 0);
     assert.equal(documentCard.result, result);
     assert.equal(documentCard.trial, true);
     assert.equal(documentCard.canAct, false);
-    assert.equal(documentCard.onRequestExplanation, undefined);
+    assert.equal(documentCard.explanations, explanations);
+    assert.equal(documentCard.explanationLoadingFor, 0);
+    assert.equal(documentCard.explanationError, explanationError);
+    await documentCard.onRequestExplanation(segment);
+    assert.deepEqual(requested, [segment]);
+});
+
+test('home forwards guest claim LIME independently of an exhausted trial quota', async () => {
+    const result = { data: { trial_id: 'trial', explanation_token: 'guest-claim-token' } };
+    let requests = 0;
+    const { card, form, calls } = home({ user: null, ready: true }, {}, {
+        remaining: 0, result,
+        limeLoading: true, limeError: 'Penjelasan perlu dicoba lagi.',
+        requestExplanation: async () => { requests++; },
+    });
+    assert.equal(form.trialRemaining, 0);
+    assert.equal(card.result, result);
+    assert.equal(card.canAct, false);
+    assert.equal(card.limeLoading, true);
+    assert.equal(card.limeError, 'Penjelasan perlu dicoba lagi.');
+    await card.onRequestExplanation();
+    assert.equal(requests, 1);
+    assert.equal(calls.explanations, 0);
+});
+
+test('guest document shows LIME for eligible segments and keeps results when explanation fails', () => {
+    const React = frontendRequire('react');
+    const { renderToStaticMarkup } = frontendRequire('react-dom/server');
+    const Card = load('components/detector/DocumentResultCard.tsx').default;
+    const segment = { start_char: 0, start_word: 1, end_word: 2, text: 'Pemerintah rapat.', page_numbers: [1],
+        status: 'dinilai', label: 'BERPOLA HOAKS', votes_hoax: '3/3', reason: null, explanation_token: 'guest-segment-token' };
+    const html = renderToStaticMarkup(React.createElement(Card, { trial: true,
+        result: { status: 'parsial', total_words: 4, analyzed_words: 2, missing_pages: [], segments: [segment,
+            { ...segment, start_char: 18, start_word: 3, end_word: 4, text: 'Bacaan gagal.', page_numbers: [2],
+                status: 'gagal', label: null, votes_hoax: null, explanation_token: null }],
+        },
+        explanationError: { startChar: 0, message: 'Penjelasan segmen gagal.' },
+        onRequestExplanation: () => {},
+    }));
+    assert.match(html, /Segmen 1.*BERPOLA HOAKS.*Penjelasan segmen gagal.*Coba lagi/);
+    assert.match(html, /Segmen 2.*Gagal dinilai/);
+    assert.doesNotMatch(html.split('Segmen 2')[1], /Kata yang memengaruhi hasil/);
+    assert.doesNotMatch(html, /Beri masukan segmen|Riwayat Saya/);
 });
 
 test('document coverage card explains a missing page even when every submitted word was scored', () => {

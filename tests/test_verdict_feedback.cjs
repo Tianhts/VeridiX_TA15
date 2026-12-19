@@ -394,6 +394,29 @@ test('card hooks remain stable and an eligible result exposes feedback without a
     assert.equal(buttonLabels.includes('Simpan'), false);
 });
 
+test('guest text and OCR verdicts offer signed LIME without account actions', () => {
+    const { id: _id, ...data } = detection().data;
+    let requests = 0;
+    for (const input_type of ['TEXT', 'IMAGE']) {
+        const result = { status: 'success', data: {
+            ...data, input_type, trial_id: defaultDetectionId, explanation_token: 'guest-claim-token',
+        } };
+        const props = { result, loading: false, canAct: false, onRequestExplanation: () => { requests++; } };
+        const guest = card(props);
+        const initial = guest.render();
+        const request = button(initial, 'Tampilkan penjelasan');
+        assert.equal(request.props.disabled, false);
+        assert.doesNotMatch(text(initial), /Beri masukan/);
+        request.props.onClick();
+        const failed = guest.render({ ...props, limeError: 'Penjelasan gagal.' });
+        assert.match(text(failed), /BERPOLA HOAKS.*Penjelasan gagal/);
+        assert.equal(button(failed, 'Coba lagi').props.disabled, false);
+        const withoutToken = guest.render({ ...props, result: { ...result, data: { ...result.data, explanation_token: null } } });
+        assert.doesNotMatch(text(withoutToken), /Tampilkan penjelasan|Beri masukan/);
+    }
+    assert.equal(requests, 2);
+});
+
 test('collapsing and expanding an existing LIME explanation preserves its data without refetching', () => {
     let explanationRequests = 0;
     const result = detection();
