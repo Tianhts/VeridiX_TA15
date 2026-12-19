@@ -18,8 +18,16 @@ from starlette.datastructures import UploadFile
 from starlette.formparsers import MultiPartException, MultiPartParser
 from starlette.requests import ClientDisconnect
 
-from src.api.routes import detection_routes
-from src.api.schemas import ClaimResultData, DetectionJobReceipt, DocumentAnalysisResponse, DocumentSource, OCRResponse
+from src.api.routes import detection_routes, trial_explanations
+from src.api.schemas import (
+    ClaimResultData,
+    DetectionJobReceipt,
+    DocumentAnalysisResponse,
+    DocumentExplanationRequest,
+    DocumentSource,
+    ExplanationResponse,
+    OCRResponse,
+)
 from src.core.config import settings
 from src.core.detection_jobs import GuestJobOwner, JobStatus
 from src.database.models import GuestTrialAttempt, GuestTrialSession
@@ -54,6 +62,7 @@ class TrialTextRequest(BaseModel):
 
 class TrialResultData(ClaimResultData):
     trial_id: UUID
+    explanation_token: str | None = None
 
 
 class TrialTextResponse(BaseModel):
@@ -72,9 +81,9 @@ class TrialDocumentResult(BaseModel):
     quota: TrialQuota
 
 
-class TrialDocumentJobResponse(DetectionJobReceipt):
+class TrialJobResponse(DetectionJobReceipt):
     status: JobStatus
-    result: TrialDocumentResult | None = None
+    result: TrialDocumentResult | ExplanationResponse | None = None
     error_status: int | None = None
     message: str | None = None
 
@@ -231,6 +240,7 @@ def analyze_trial_text(
         status, message, claim = detection_routes.evaluate_claim(text, payload.input_type)
         data = TrialResultData(
             trial_id=reservation.id, created_at=reservation.created_at,
+            explanation_token=trial_explanations.claim_permission(reservation.session_id, claim),
             **claim.model_dump(exclude={"created_at", "explanation"}),
         )
     except Exception as error:
@@ -323,7 +333,11 @@ def analyze_trial_document(
         with SessionLocal() as job_db:
             job_trials = GuestTrialService(job_db)
             try:
-                document = detection_routes.score_document(*prepared)
+                document = detection_routes.score_document(
+                    *prepared, issue_guest_permission=lambda segment, model: trial_explanations.segment_permission(
+                        reservation.session_id, segment.text, model, segment.token_count,
+                    ),
+                )
             except Exception:
                 job_trials.finish(reservation, completed=False)
                 raise
@@ -338,7 +352,23 @@ def analyze_trial_document(
     return DetectionJobReceipt(job_id=job.id)
 
 
-@router.get("/jobs/{job_id}", response_model=TrialDocumentJobResponse)
+@router.post("/explain", status_code=202, response_model=DetectionJobReceipt)
+def explain_trial_result(
+    payload: DocumentExplanationRequest, response: Response,
+    token: str | None = Cookie(None, alias=COOKIE_NAME), db: Session = Depends(get_db),
+):
+    response.headers["Cache-Control"] = "no-store"
+    session_id = GuestTrialService(db).access(token)
+    claims = trial_explanations.verify_permission(session_id, payload)
+    key = ("guest_lime", sha256(payload.explanation_token.encode()).hexdigest())
+    job = detection_routes._detection_jobs.submit(
+        GuestJobOwner(session_id), key, lambda: trial_explanations.explain(payload.text, claims),
+        reuse_completed=True,
+    )
+    return DetectionJobReceipt(job_id=job.id)
+
+
+@router.get("/jobs/{job_id}", response_model=TrialJobResponse)
 def get_trial_job(
     job_id: UUID, response: Response, token: str | None = Cookie(None, alias=COOKIE_NAME), db: Session = Depends(get_db),
 ):
@@ -346,9 +376,9 @@ def get_trial_job(
     trials = GuestTrialService(db)
     session_id = trials.access(token)
     job = detection_routes._detection_jobs.find(job_id, GuestJobOwner(session_id))
-    result = None
-    if job.status == "completed":
+    result = job.result
+    if isinstance(result, DocumentAnalysisResponse):
         result = TrialDocumentResult(document=job.result, quota=trials.remaining(session_id))
-    return TrialDocumentJobResponse(
+    return TrialJobResponse(
         job_id=job.id, status=job.status, result=result, error_status=job.error_status, message=job.message,
     )

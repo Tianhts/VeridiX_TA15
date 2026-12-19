@@ -29,6 +29,8 @@ export default function Home() {
     const loading = isGuest ? trial.loading : d.loading;
     const analysisError = isGuest ? trial.error : d.error;
     const analysisMode = isGuest ? trial.mode : d.analysisMode;
+    const explanation = isGuest ? trial : d;
+    const canRequestExplanation = isGuest || isRegularUser;
 
     // Sesi berakhir atau pengguna berganti: bersihkan hasil dan permintaan aktif
     useEffect(() => {
@@ -120,10 +122,10 @@ export default function Home() {
                     <DocumentResultCard
                         result={isGuest ? trial.documentResult : d.documentResult}
                         trial={isGuest}
-                        explanations={d.documentExplanations}
-                        explanationLoadingFor={d.documentExplanationLoadingFor}
-                        explanationError={d.documentExplanationError}
-                        onRequestExplanation={isRegularUser ? d.requestDocumentExplanation : undefined}
+                        explanations={explanation.documentExplanations}
+                        explanationLoadingFor={explanation.documentExplanationLoadingFor}
+                        explanationError={explanation.documentExplanationError}
+                        onRequestExplanation={canRequestExplanation ? explanation.requestDocumentExplanation : undefined}
                         canAct={isRegularUser}
                         onFeedbackSubmitted={refreshUser}
                     />
@@ -131,9 +133,9 @@ export default function Home() {
                     <VerdictCard
                         result={isGuest ? trial.result : d.result}
                         loading={loading}
-                        onRequestExplanation={isRegularUser ? d.requestExplanation : undefined}
-                        limeLoading={d.limeLoading}
-                        limeError={d.limeError}
+                        onRequestExplanation={canRequestExplanation ? explanation.requestExplanation : undefined}
+                        limeLoading={explanation.limeLoading}
+                        limeError={explanation.limeError}
                         canAct={isRegularUser}
                         onFeedbackSubmitted={refreshUser}
                     />

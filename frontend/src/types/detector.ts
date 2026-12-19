@@ -79,6 +79,12 @@ export function isUsableExplanationResponse(value: unknown): value is Explanatio
             (typeof explanation.teks_dijelaskan === "string" && explanation.teks_dijelaskan.trim().length > 0));
 }
 
+export function isUsableExplanationForText(value: unknown, text: string): value is ExplanationResponse {
+    return isUsableExplanationResponse(value) && value.explanation.teks_dijelaskan === text &&
+        value.explanation.tokens.every(token => token && typeof token.word === "string" && token.word.trim() &&
+            typeof token.weight === "number" && Number.isFinite(token.weight));
+}
+
 export interface DetectionResult {
     id?: string;
     status: string;
@@ -86,6 +92,7 @@ export interface DetectionResult {
     data: {
         id?: string;
         trial_id?: string;
+        explanation_token?: string | null;
         input_text?: string;
         input_type?: "TEXT" | "IMAGE";
         image_url?: string | null;
@@ -136,9 +143,13 @@ export function isUsableDetectionResponse(value: unknown): value is DetectionRes
 
 export function isUsableTrialResponse(value: unknown, source: InputSourceType): value is DetectionResult {
     if (!isDetectionOutcome(value)) return false;
-    const { id, trial_id, input_type } = value.data;
+    const { id, trial_id, input_type, explanation_token, input_text, teks_dinilai } = value.data;
     return id === undefined && input_type === source && typeof trial_id === "string" &&
-        /^[a-f\d]{8}-[a-f\d]{4}-[a-f\d]{4}-[a-f\d]{4}-[a-f\d]{12}$/i.test(trial_id);
+        /^[a-f\d]{8}-[a-f\d]{4}-[a-f\d]{4}-[a-f\d]{4}-[a-f\d]{12}$/i.test(trial_id) &&
+        (explanation_token == null || (value.status === "success" && typeof explanation_token === "string" &&
+            explanation_token.trim().length > 0 && explanation_token.length <= 2048 &&
+            typeof input_text === "string" && input_text.trim().length > 0 &&
+            typeof teks_dinilai === "string" && teks_dinilai.trim().length > 0));
 }
 
 export interface HistoryItem {

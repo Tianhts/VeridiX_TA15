@@ -312,7 +312,8 @@ export default function VerdictCard({
 
     const IconVerdict = theme.icon;
 
-    const canExplain = Boolean(d.id) && (processStatus === "dinilai" || processStatus === "ambigu");
+    const explanationSource = isTrial ? result.data.explanation_token : d.id;
+    const canExplain = Boolean(explanationSource) && (processStatus === "dinilai" || processStatus === "ambigu");
     const canFeedback = Boolean(feedbackTarget) && (isHoax || isNonHoax || isAmbiguous);
 
     function closeFeedback(target: DetectionFeedbackTarget) {
@@ -452,7 +453,7 @@ export default function VerdictCard({
                 </div>
 
                 {/* LAPIS 3: PENJELASAN BOBOT KATA (LIME, SESUAI PERMINTAAN) */}
-                {isTrial ? null : limeAvailable ? (
+                {isTrial && !canExplain ? null : limeAvailable ? (
                     <div className="rounded-2xl border border-emerald-200/60 bg-white p-4 shadow-sm">
                         <button
                             type="button"
@@ -488,7 +489,7 @@ export default function VerdictCard({
                     <div className="flex flex-col gap-3 rounded-2xl border border-dashed border-emerald-300/80 bg-white/70 p-4 sm:flex-row sm:items-center sm:justify-between">
                         <div className="min-w-0">
                             <p className="text-xs font-bold text-emerald-900">Kata yang memengaruhi hasil</p>
-                            <p className={`mt-1 text-[11px] leading-relaxed ${limeError || d.explanation?.error ? "font-medium text-rose-700" : "text-slate-600"}`}>
+                            <p role={limeError ? "alert" : undefined} className={`mt-1 text-[11px] leading-relaxed ${limeError || d.explanation?.error ? "font-medium text-rose-700" : "text-slate-600"}`}>
                                 {limeError
                                     ? limeError
                                     : d.explanation?.error
@@ -502,7 +503,7 @@ export default function VerdictCard({
                             <button
                                 type="button"
                                 onClick={onRequestExplanation}
-                                disabled={!canAct}
+                                disabled={!isTrial && !canAct}
                                 className="w-full sm:w-auto shrink-0 rounded-xl bg-emerald-800 px-4 py-2.5 sm:py-2 text-xs font-semibold text-white shadow-sm transition hover:bg-emerald-900 focus-visible:outline-none focus-visible:ring-4 focus-visible:ring-emerald-500/25 disabled:opacity-40"
                             >
                                 {limeError ? "Coba lagi" : "Tampilkan penjelasan"}

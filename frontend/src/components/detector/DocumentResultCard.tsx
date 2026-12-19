@@ -171,7 +171,7 @@ export default function DocumentResultCard({
     }, [result, canAct]);
 
     if (!result) return null;
-    const activeFeedback = canAct && feedback?.result === result ? feedback : null;
+    const activeFeedback = !trial && canAct && feedback?.result === result ? feedback : null;
     const savedCount = trial ? 0 : result.segments.filter(savedDetectionId).length;
     const status = documentStatus[result.status];
     const latency = result.latency_seconds;
@@ -241,7 +241,7 @@ export default function DocumentResultCard({
                                             )}
                                             {badge.narrative && <p>{badge.narrative}</p>}
                                             {segment.reason && <p>{segment.reason}</p>}
-                                            {!trial && <SegmentExplanation
+                                            {(!trial || segment.explanation_token) && <SegmentExplanation
                                                 segment={segment}
                                                 explanation={explanations?.[segment.start_char]}
                                                 loadingFor={explanationLoadingFor}
@@ -249,7 +249,7 @@ export default function DocumentResultCard({
                                                 onRequest={onRequestExplanation}
                                                 viewSettings={viewSettings}
                                             />}
-                                            {canAct && id && (
+                                            {!trial && canAct && id && (
                                                 <div className="space-y-2">
                                                     {feedbackSuccess?.result === result && feedbackSuccess.detectionId === id && (
                                                         <p role="status" className="text-xs font-medium text-emerald-800">Masukan segmen telah dikirim.</p>

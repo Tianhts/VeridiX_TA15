@@ -1,7 +1,7 @@
 import { useEffect, useState, useRef } from "react";
 import { isCancel } from "axios";
 import { apiClient, getApiConnectionMessage } from "@/lib/apiClient";
-import { isUsableDetectionResponse, isUsableExplanationResponse, isUsableOCRResponse, persistentImageUrl } from "@/types/detector";
+import { isUsableDetectionResponse, isUsableExplanationForText, isUsableExplanationResponse, isUsableOCRResponse, persistentImageUrl } from "@/types/detector";
 import type { DetectionRequestPayload, DetectionResult, ExplanationData, OCRResponse, InputSourceType } from "@/types/detector";
 import { isUsableDocumentResult } from "@/types/document-analysis";
 import type { DocumentAnalysisRequest, DocumentAnalysisResult, DocumentSegment } from "@/types/document-analysis";
@@ -319,9 +319,7 @@ export function useDetection(ownerId?: string | null) {
                 explanation_token: token,
             }, controller.signal);
             if (!isCurrent()) return;
-            if (!isUsableExplanationResponse(data) || data.explanation.teks_dijelaskan !== text ||
-                !data.explanation.tokens.every(token => token && typeof token.word === "string" && token.word.trim() &&
-                    typeof token.weight === "number" && Number.isFinite(token.weight))) {
+            if (!isUsableExplanationForText(data, text)) {
                 setDocumentExplanationError({ startChar, message: "Respons LIME tidak sesuai dengan segmen ini." });
                 return;
             }

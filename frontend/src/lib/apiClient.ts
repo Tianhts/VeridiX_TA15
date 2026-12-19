@@ -35,7 +35,7 @@ function requestEndpoint(url: unknown): string | null {
 }
 
 function isGuestTrialEndpoint(path: string | null) {
-    return /^\/api\/v1\/trial\/(?:session|text|image|document|jobs\/[a-f\d-]+)$/i.test(path ?? "");
+    return /^\/api\/v1\/trial\/(?:session|text|image|document|explain|jobs\/[a-f\d-]+)$/i.test(path ?? "");
 }
 
 // 1. REQUEST INTERCEPTOR (Ganti blok baris ~33–43)

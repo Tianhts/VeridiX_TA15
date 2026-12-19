@@ -1,11 +1,19 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { apiClient, getApiConnectionMessage } from "@/lib/apiClient";
 import { ModelJobError, runModelJob, useImageExtraction } from "@/hooks/useDetection";
-import { isUsableTrialResponse, type DetectionResult, type InputSourceType } from "@/types/detector";
-import { isUsableDocumentResult, type DocumentAnalysisRequest, type DocumentAnalysisResult } from "@/types/document-analysis";
+import { isUsableExplanationForText, isUsableTrialResponse } from "@/types/detector";
+import type { DetectionResult, ExplanationData, InputSourceType } from "@/types/detector";
+import { isUsableDocumentResult } from "@/types/document-analysis";
+import type { DocumentAnalysisRequest, DocumentAnalysisResult, DocumentSegment } from "@/types/document-analysis";
 
 const TRIAL_LIMIT = 3;
+const emptyExplanation = {
+    explanationLoading: null as number | "claim" | null,
+    explanationError: null as { target: number | "claim"; message: string } | null,
+    documentExplanations: {} as Record<number, ExplanationData>,
+};
 const emptyTrial = {
+    ...emptyExplanation,
     remaining: null as number | null,
     result: null as DetectionResult | null,
     documentResult: null as DocumentAnalysisResult | null,
@@ -20,11 +28,17 @@ type TrialScope = {
     controller: AbortController;
     busy: boolean;
     retry?: { key: string; id: string };
+    report?: DetectionResult | DocumentAnalysisResult;
+    explanation?: AbortController;
 };
 
 type TrialAnalysis =
     | { mode: "claim"; payload: { text: string; input_type: InputSourceType } }
     | { mode: "document"; payload: DocumentAnalysisRequest };
+
+type ExplanationTarget = { text: string; scoredText: string; token: string } & (
+    { target: "claim"; report: DetectionResult } | { target: number; report: DocumentAnalysisResult }
+);
 
 function trialFailure(error: unknown) {
     const response = (error as { response?: { status?: number; data?: { detail?: unknown } } } | null)?.response;
@@ -78,11 +92,14 @@ export function useGuestTrial(revision: number | null) {
     const [state, setState] = useState({ revision, ...emptyTrial });
     const view = state.revision === revision ? state : emptyTrial;
 
-    const update = useCallback((scope: TrialScope, patch: Partial<typeof emptyTrial>) => {
+    const update = useCallback((scope: TrialScope, patch: Partial<typeof emptyTrial> |
+        ((previous: typeof emptyTrial) => Partial<typeof emptyTrial>)) => {
         if (active.current !== scope || scope.controller.signal.aborted) return;
-        setState(previous => scope.controller.signal.aborted ? previous : ({
-            ...emptyTrial, ...(previous.revision === scope.revision ? previous : {}),
-            ...patch, revision: scope.revision }));
+        setState(previous => {
+            if (scope.controller.signal.aborted) return previous;
+            const current = previous.revision === scope.revision ? previous : emptyTrial;
+            return { ...current, ...(typeof patch === "function" ? patch(current) : patch), revision: scope.revision };
+        });
     }, []);
 
     const loadQuota = useCallback(async (scope: TrialScope) => {
@@ -96,10 +113,13 @@ export function useGuestTrial(revision: number | null) {
 
     useEffect(() => {
         if (revision === null) return;
-        const scope = { revision, controller: new AbortController(), busy: false };
+        const scope: TrialScope = { revision, controller: new AbortController(), busy: false };
         active.current = scope;
         void loadQuota(scope);
-        return () => scope.controller.abort();
+        return () => {
+            scope.controller.abort();
+            scope.explanation?.abort();
+        };
     }, [revision, loadQuota]);
 
     const updateQuotaFromFailure = (scope: TrialScope, failure: ReturnType<typeof trialFailure>) => {
@@ -125,7 +145,9 @@ export function useGuestTrial(revision: number | null) {
         const scope = readyScope();
         if (!scope || ocr.ocrLoading) return;
         scope.busy = true;
-        update(scope, { loading: true, error: null });
+        scope.explanation?.abort();
+        scope.explanation = undefined;
+        update(scope, { loading: true, error: null, explanationLoading: null, explanationError: null });
         try {
             const signal = scope.controller.signal;
             const key = JSON.stringify(analysis);
@@ -136,11 +158,11 @@ export function useGuestTrial(revision: number | null) {
                     document?: unknown; quota?: unknown;
                 } | null;
                 const remaining = readRemaining(data?.quota);
-                if (remaining === null || !isUsableDocumentResult(data?.document, analysis.payload) ||
-                    data.document.segments.some(segment => segment.explanation_token != null)) {
+                if (remaining === null || !isUsableDocumentResult(data?.document, analysis.payload)) {
                     throw new ModelJobError("Cakupan analisis tamu tidak dapat dikonfirmasi.");
                 }
-                update(scope, { remaining, documentResult: data.document, result: null, mode: "document" });
+                scope.report = data.document;
+                update(scope, { ...emptyExplanation, remaining, documentResult: data.document, result: null, mode: "document" });
             } else {
                 const { data } = await apiClient.post<{ quota?: unknown }>("/api/v1/trial/text", payload,
                     { withCredentials: true, signal, timeout: 180000 });
@@ -148,7 +170,8 @@ export function useGuestTrial(revision: number | null) {
                 if (remaining === null || !isUsableTrialResponse(data, analysis.payload.input_type)) {
                     throw new ModelJobError("Respons analisis tamu tidak valid. Silakan coba lagi.");
                 }
-                update(scope, { remaining, result: data, documentResult: null, mode: "claim" });
+                scope.report = data;
+                update(scope, { ...emptyExplanation, remaining, result: data, documentResult: null, mode: "claim" });
             }
             scope.retry = undefined;
         } catch (error: unknown) {
@@ -164,6 +187,60 @@ export function useGuestTrial(revision: number | null) {
             scope.busy = false;
             update(scope, { loading: false });
         }
+    };
+
+    const explain = async (request: ExplanationTarget) => {
+        const scope = active.current;
+        if (!scope || scope.revision !== revision || scope.report !== request.report ||
+            scope.busy || scope.controller.signal.aborted || scope.explanation) return;
+        const controller = new AbortController();
+        const isCurrent = () => active.current === scope && scope.explanation === controller && !controller.signal.aborted;
+        scope.explanation = controller;
+        update(scope, { explanationLoading: request.target, explanationError: null });
+        try {
+            const data = await runModelJob("/api/v1/trial/explain", {
+                text: request.text, explanation_token: request.token,
+            }, controller.signal, true);
+            if (!isCurrent()) return;
+            if (!isUsableExplanationForText(data, request.scoredText)) {
+                throw new ModelJobError("Respons LIME tidak sesuai dengan teks yang dinilai.");
+            }
+            if (request.target === "claim") {
+                const result = { ...request.report, data: { ...request.report.data, explanation: data.explanation } };
+                scope.report = result;
+                update(scope, { result });
+            } else {
+                const startChar = request.target;
+                update(scope, previous => ({ documentExplanations: {
+                    ...previous.documentExplanations, [startChar]: data.explanation,
+                } }));
+            }
+        } catch (error: unknown) {
+            if (!isCurrent()) return;
+            update(scope, { explanationError: { target: request.target,
+                message: trialFailure(error).message ?? "Penjelasan gagal dibuat. Hasil analisis tetap tersedia.",
+            } });
+        } finally {
+            if (isCurrent()) {
+                scope.explanation = undefined;
+                update(scope, { explanationLoading: null });
+            }
+        }
+    };
+
+    const requestExplanation = async () => {
+        const report = view.result;
+        if (!report || report.status !== "success" || report.data.explanation?.explanation_available) return;
+        const { input_text: text, teks_dinilai: scoredText, explanation_token: token } = report.data;
+        if (text && scoredText && token) await explain({ target: "claim", report, text, scoredText, token });
+    };
+
+    const requestDocumentExplanation = async (segment: DocumentSegment) => {
+        const report = view.documentResult;
+        const { text, start_char: target, explanation_token: token, status } = segment;
+        if (!report?.segments.includes(segment) || (status !== "dinilai" && status !== "ambigu") ||
+            !token || view.documentExplanations[target]) return;
+        await explain({ target, report, text, scoredText: text, token });
     };
 
     const retryQuota = () => {
@@ -183,5 +260,13 @@ export function useGuestTrial(revision: number | null) {
         return ocr.extractTextFromImage(...args);
     };
 
-    return { ...view, ...ocr, analyze, analyzeDocument, extractTextFromImage, retryQuota };
+    const { explanationLoading, explanationError, ...trial } = view;
+    return { ...trial, ...ocr, analyze, analyzeDocument, extractTextFromImage, retryQuota,
+        requestExplanation, requestDocumentExplanation,
+        limeLoading: explanationLoading === "claim",
+        limeError: explanationError?.target === "claim" ? explanationError.message : null,
+        documentExplanationLoadingFor: typeof explanationLoading === "number" ? explanationLoading : null,
+        documentExplanationError: typeof explanationError?.target === "number"
+            ? { startChar: explanationError.target, message: explanationError.message } : null,
+    };
 }

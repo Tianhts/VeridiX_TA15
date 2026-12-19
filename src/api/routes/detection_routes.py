@@ -4,6 +4,7 @@ import inspect
 import logging
 import math
 import threading
+from collections.abc import Callable
 from time import perf_counter
 from datetime import datetime, timedelta, timezone
 from uuid import UUID, uuid4
@@ -266,6 +267,7 @@ def detect_document(
 
 def score_document(
     blocks, missing_pages, text, owner: JobOwner | None = None, *, save_image_segments: bool = False,
+    issue_guest_permission: Callable[[DocumentSegmentResult, str], str | None] | None = None,
 ) -> DocumentAnalysisResponse:
     started = perf_counter()
     total_words = len(text.split())
@@ -296,8 +298,11 @@ def score_document(
         for segment in segments:
             segment.detection_id = None
             segment.explanation_token = None
-            if owner is not None and model_identity and segment.status in ("dinilai", "ambigu"):
-                segment.explanation_token = _document_explanation_token(owner, segment, model_identity)
+            if model_identity and segment.status in ("dinilai", "ambigu"):
+                if owner is not None:
+                    segment.explanation_token = _document_explanation_token(owner, segment, model_identity)
+                elif issue_guest_permission is not None:
+                    segment.explanation_token = issue_guest_permission(segment, model_identity)
     except Exception as exc:
         logger.error("Analisis naskah gagal (%s)", type(exc).__name__)
         raise HTTPException(status_code=500, detail="Analisis naskah gagal. Silakan coba lagi.") from None
