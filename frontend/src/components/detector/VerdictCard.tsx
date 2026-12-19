@@ -312,8 +312,8 @@ export default function VerdictCard({
 
     const IconVerdict = theme.icon;
 
-    const explanationSource = isTrial ? result.data.explanation_token : d.id;
-    const canExplain = Boolean(explanationSource) && (processStatus === "dinilai" || processStatus === "ambigu");
+    const explanationSource = isTrial ? result.data.explanation_token?.trim() : d.id;
+    const canExplain = modelAssessed && Boolean(explanationSource);
     const canFeedback = Boolean(feedbackTarget) && (isHoax || isNonHoax || isAmbiguous);
 
     function closeFeedback(target: DetectionFeedbackTarget) {
@@ -453,7 +453,7 @@ export default function VerdictCard({
                 </div>
 
                 {/* LAPIS 3: PENJELASAN BOBOT KATA (LIME, SESUAI PERMINTAAN) */}
-                {isTrial && !canExplain ? null : limeAvailable ? (
+                {isTrial && !modelAssessed ? null : limeAvailable ? (
                     <div className="rounded-2xl border border-emerald-200/60 bg-white p-4 shadow-sm">
                         <button
                             type="button"
@@ -496,7 +496,8 @@ export default function VerdictCard({
                                         ? `Gagal mengekstrak LIME: ${d.explanation.error}`
                                         : canExplain
                                             ? "Penjelasan kata (LIME) tidak dihitung otomatis agar hasil klasifikasi tampil lebih cepat."
-                                            : "Atribusi LIME tidak tersedia untuk status ini."}
+                                            : isTrial ? "Penjelasan LIME belum tersedia untuk hasil ini."
+                                                : "Atribusi LIME tidak tersedia untuk status ini."}
                             </p>
                         </div>
                         {canExplain && onRequestExplanation && (

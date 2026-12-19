@@ -412,7 +412,12 @@ test('guest text and OCR verdicts offer signed LIME without account actions', ()
         assert.match(text(failed), /BERPOLA HOAKS.*Penjelasan gagal/);
         assert.equal(button(failed, 'Coba lagi').props.disabled, false);
         const withoutToken = guest.render({ ...props, result: { ...result, data: { ...result.data, explanation_token: null } } });
+        assert.match(text(withoutToken), /BERPOLA HOAKS.*Penjelasan LIME belum tersedia untuk hasil ini/);
         assert.doesNotMatch(text(withoutToken), /Tampilkan penjelasan|Beri masukan/);
+        const rejected = guest.render({ ...props, result: { status: 'rejected', data: {
+            ...result.data, process_status: 'ditolak', pattern_label: null, explanation_token: null,
+        } } });
+        assert.doesNotMatch(text(rejected), /Kata yang memengaruhi hasil|Tampilkan penjelasan/);
     }
     assert.equal(requests, 2);
 });

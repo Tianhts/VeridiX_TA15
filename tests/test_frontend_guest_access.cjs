@@ -14,7 +14,7 @@ function load(relativePath, mocks = {}, globals = {}) {
     const filename = path.join(frontend, 'src', relativePath);
     const { outputText } = ts.transpileModule(fs.readFileSync(filename, 'utf8'), {
         fileName: filename,
-        compilerOptions: { module: ts.ModuleKind.CommonJS, jsx: ts.JsxEmit.ReactJSX },
+        compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS, jsx: ts.JsxEmit.ReactJSX },
     });
     const module = { exports: {} };
     vm.runInNewContext(outputText, {
@@ -413,6 +413,98 @@ test('guest OCR keeps quota for analysis and a document retry uses the original 
     assert.equal(render(1).documentResult, document);
 });
 
+test('guest claim LIME polls after quota exhaustion and only accepts the analyzed text', async () => {
+    const input = 'Presiden memimpin rapat pemerintah tentang kebijakan publik.';
+    const analyzed = 'presiden pimpin rapat pemerintah tentang bijak publik';
+    const jobId = '759807fd-6c72-4af2-bd54-3b277193a8a0';
+    const result = { status: 'success', quota: { limit: 3, remaining: 0 }, data: {
+        trial_id: jobId, input_type: 'IMAGE', is_political: true, input_text: input, teks_dinilai: analyzed,
+        process_status: 'dinilai', pattern_label: 'BERPOLA HOAKS', explanation_token: 'guest-claim-token',
+    } };
+    const explanation = { explanation_available: true, teks_dijelaskan: analyzed,
+        tokens: [{ word: 'presiden', weight: 0.1, influence: 'hoax' }] };
+    let polls = 0;
+    const render = trialHook(async (url, payload, config) => {
+        assert.equal(config.withCredentials, true);
+        if (url === '/api/v1/trial/session') return { data: { limit: 3, remaining: 1 } };
+        if (url === '/api/v1/trial/text') return { data: result };
+        assert.equal(url, '/api/v1/trial/explain');
+        assert.equal(payload.text, input);
+        assert.equal(payload.explanation_token, result.data.explanation_token);
+        return { status: 202, data: { job_id: jobId } };
+    }, async (url, config) => {
+        assert.equal(url, `/api/v1/trial/jobs/${jobId}`);
+        assert.equal(config.withCredentials, true);
+        const data = ++polls === 1 ? { ...explanation, teks_dijelaskan: 'Hasil untuk teks lain.' } : explanation;
+        return { data: { job_id: jobId, status: 'completed', result: { status: 'success', message: 'Tersedia.', explanation: data } } };
+    });
+    render(1);
+    await new Promise(setImmediate);
+    await render(1).analyze(input, 'IMAGE');
+    assert.equal(render(1).remaining, 0);
+    const mismatch = render(1).requestExplanation();
+    assert.equal(render(1).limeLoading, true);
+    await mismatch;
+    assert.match(render(1).limeError, /tidak sesuai/);
+    assert.equal(render(1).result, result);
+    await render(1).requestExplanation();
+    assert.equal(render(1).limeError, null);
+    assert.equal(render(1).result.data.explanation, explanation);
+    assert.equal(render(1).remaining, 0);
+    assert.equal(polls, 2);
+});
+
+test('guest segment LIME uses its exact source and discards a poll after session change', { timeout: 5000 }, async () => {
+    const text = 'Pemerintah rapat.';
+    const documentId = '759807fd-6c72-4af2-bd54-3b277193a8a0';
+    const explanationId = '804a95bc-af9c-42c9-af85-3cd9e2c25840';
+    const segment = { start_char: 0, end_char: text.length, start_word: 1, end_word: 2, text, token_count: 5,
+        status: 'dinilai', label: 'BERPOLA HOAKS', votes_hoax: '3/3', reason: null, page_numbers: [1],
+        detection_id: null, explanation_token: 'guest-segment-token' };
+    const document = { status: 'lengkap', total_words: 2, analyzed_words: 2, missing_pages: [],
+        reason: null, segments: [segment] };
+    const pollStarted = deferred();
+    const pollResult = deferred();
+    let submissions = 0;
+    const render = trialHook(async (url, payload, config) => {
+        assert.equal(config.withCredentials, true);
+        if (url === '/api/v1/trial/session') return { data: { limit: 3, remaining: 1 } };
+        if (url === '/api/v1/trial/document') return { status: 202, data: { job_id: documentId } };
+        assert.equal(url, '/api/v1/trial/explain');
+        assert.equal(payload.text, segment.text);
+        assert.equal(payload.explanation_token, segment.explanation_token);
+        submissions++;
+        return { status: 202, data: { job_id: explanationId } };
+    }, async (url, config) => {
+        if (url === `/api/v1/trial/jobs/${documentId}`) return { data: { job_id: documentId, status: 'completed',
+            result: { document, quota: { limit: 3, remaining: 0 } },
+        } };
+        assert.equal(url, `/api/v1/trial/jobs/${explanationId}`);
+        assert.equal(config.withCredentials, true);
+        pollStarted.resolve(config.signal);
+        return pollResult.promise;
+    });
+    render(1);
+    await new Promise(setImmediate);
+    await render(1).analyzeDocument({ pages: [{ page_number: 1, text }] });
+    assert.equal(render(1).remaining, 0);
+    await render(1).requestDocumentExplanation({ ...segment });
+    assert.equal(submissions, 0);
+    const pending = render(1).requestDocumentExplanation(segment);
+    const signal = await pollStarted.promise;
+    assert.equal(render(1).documentExplanationLoadingFor, segment.start_char);
+    render(null);
+    assert.equal(signal.aborted, true);
+    pollResult.resolve({ data: { job_id: explanationId, status: 'completed', result: {
+        status: 'success', message: 'Tersedia.', explanation: { explanation_available: true,
+            teks_dijelaskan: text, tokens: [{ word: 'Pemerintah', weight: 0.1, influence: 'hoax' }] },
+    } } });
+    await pending;
+    assert.equal(render(null).documentResult, null);
+    assert.deepEqual(Object.keys(render(null).documentExplanations), []);
+    assert.equal(submissions, 1);
+});
+
 test('a fresh visit resolves to guest and keeps that state when navigating without a token', () => {
     const fixture = authSession();
     const initial = fixture.render('/settings');
@@ -712,16 +804,21 @@ test('guest document shows LIME for eligible segments and keeps results when exp
     const segment = { start_char: 0, start_word: 1, end_word: 2, text: 'Pemerintah rapat.', page_numbers: [1],
         status: 'dinilai', label: 'BERPOLA HOAKS', votes_hoax: '3/3', reason: null, explanation_token: 'guest-segment-token' };
     const html = renderToStaticMarkup(React.createElement(Card, { trial: true,
-        result: { status: 'parsial', total_words: 4, analyzed_words: 2, missing_pages: [], segments: [segment,
-            { ...segment, start_char: 18, start_word: 3, end_word: 4, text: 'Bacaan gagal.', page_numbers: [2],
+        result: { status: 'parsial', total_words: 6, analyzed_words: 4, missing_pages: [], segments: [segment,
+            { ...segment, start_char: 18, start_word: 3, end_word: 4, text: 'Anggaran terbuka.', page_numbers: [2],
+                explanation_token: null },
+            { ...segment, start_char: 36, start_word: 5, end_word: 6, text: 'Bacaan gagal.', page_numbers: [2],
                 status: 'gagal', label: null, votes_hoax: null, explanation_token: null }],
         },
         explanationError: { startChar: 0, message: 'Penjelasan segmen gagal.' },
         onRequestExplanation: () => {},
     }));
     assert.match(html, /Segmen 1.*BERPOLA HOAKS.*Penjelasan segmen gagal.*Coba lagi/);
-    assert.match(html, /Segmen 2.*Gagal dinilai/);
-    assert.doesNotMatch(html.split('Segmen 2')[1], /Kata yang memengaruhi hasil/);
+    const [withoutToken, failedSegment] = html.split('Segmen 2')[1].split('Segmen 3');
+    assert.match(withoutToken, /BERPOLA HOAKS.*Penjelasan LIME belum tersedia untuk segmen ini/);
+    assert.doesNotMatch(withoutToken, /Tampilkan penjelasan|Coba lagi/);
+    assert.match(failedSegment, /Gagal dinilai/);
+    assert.doesNotMatch(failedSegment, /Kata yang memengaruhi hasil/);
     assert.doesNotMatch(html, /Beri masukan segmen|Riwayat Saya/);
 });
 
@@ -1054,7 +1151,7 @@ test('an explicitly scoped auth request keeps its original header after storage 
     await apiClient.get('/api/v1/auth/me', { headers: { Authorization: 'Bearer token-original-account' } });
 });
 
-test('guest OCR and jobs use the local proxy without an account token', async () => {
+test('guest OCR, explanations and jobs use the local proxy without an account token', async () => {
     const { apiClient } = load('lib/apiClient.ts', {}, {
         process: { env: { NEXT_PUBLIC_API_URL: 'http://127.0.0.1:8000' } },
         window: {}, localStorage: { getItem: () => 'old-account-token' },
@@ -1067,6 +1164,7 @@ test('guest OCR and jobs use the local proxy without an account token', async ()
     const headers = { Authorization: 'Bearer old-account-token' };
     await apiClient.post('/api/v1/trial/image', null, { headers });
     await apiClient.post('/api/v1/trial/document', null, { headers });
+    await apiClient.post('/api/v1/trial/explain', null, { headers });
     await apiClient.get('/api/v1/trial/jobs/804a95bc-af9c-42c9-af85-3cd9e2c25840', { headers });
 });
 

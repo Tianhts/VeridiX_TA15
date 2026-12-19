@@ -36,8 +36,8 @@ class TestLoginRoles(unittest.TestCase):
         cls.password = "LoginTest123!"
         cls.password_hash = hash_password(cls.password)
 
-    def setUp(self):
-        self.engine = create_engine(
+    def setUp(self, engine=None):
+        self.engine = engine if engine is not None else create_engine(
             "sqlite://", poolclass=StaticPool, connect_args={"check_same_thread": False}
         )
         Base.metadata.create_all(self.engine)

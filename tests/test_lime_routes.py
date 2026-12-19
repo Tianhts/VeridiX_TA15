@@ -53,7 +53,7 @@ class TestLimeRoutes(unittest.TestCase):
         self.user = SimpleNamespace(id=uuid4())
         self.log = SimpleNamespace(
             id=uuid4(), user_id=self.user.id, input_text=TEXT,
-            process_status="dinilai", lime_explanation=None,
+            process_status="dinilai", lime_explanation=None, narrative_text=None,
         )
         self.explanation = {
             "explanation_available": True,

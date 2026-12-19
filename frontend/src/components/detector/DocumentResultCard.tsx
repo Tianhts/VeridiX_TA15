@@ -241,14 +241,14 @@ export default function DocumentResultCard({
                                             )}
                                             {badge.narrative && <p>{badge.narrative}</p>}
                                             {segment.reason && <p>{segment.reason}</p>}
-                                            {(!trial || segment.explanation_token) && <SegmentExplanation
+                                            <SegmentExplanation
                                                 segment={segment}
                                                 explanation={explanations?.[segment.start_char]}
                                                 loadingFor={explanationLoadingFor}
                                                 error={explanationError}
                                                 onRequest={onRequestExplanation}
                                                 viewSettings={viewSettings}
-                                            />}
+                                            />
                                             {!trial && canAct && id && (
                                                 <div className="space-y-2">
                                                     {feedbackSuccess?.result === result && feedbackSuccess.detectionId === id && (

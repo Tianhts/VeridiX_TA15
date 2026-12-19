@@ -1,10 +1,14 @@
 from datetime import datetime, timezone
+from pathlib import Path
+from tempfile import TemporaryDirectory
 import unittest
 from threading import Event
 from time import monotonic, sleep
 from types import SimpleNamespace
 from unittest.mock import patch
 from uuid import UUID, uuid4
+
+from sqlalchemy import create_engine
 
 from tests import test_auth_roles as auth_fixture
 from src.api.routes import detection_routes, feedback_routes
@@ -70,8 +74,11 @@ class TestHistoryDetectionFlow(unittest.TestCase):
             auth_fixture.TestLoginRoles.tearDownClass()
 
     def setUp(self):
+        directory = self.enterContext(TemporaryDirectory())
+        # Polling HTTP dan worker memerlukan koneksi SQLite yang terpisah.
+        engine = create_engine(f"sqlite:///{Path(directory, 'history.db').as_posix()}")
         self.memory = auth_fixture.TestLoginRoles(methodName="runTest")
-        self.memory.setUp()
+        self.memory.setUp(engine=engine)
         self.client = self.memory.client
 
         # Pasang router deteksi ke aplikasi pengujian via self.client.app

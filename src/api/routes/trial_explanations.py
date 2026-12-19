@@ -67,7 +67,8 @@ def verify_permission(session_id: UUID, payload: DocumentExplanationRequest) -> 
     try:
         claims = jwt.decode(
             payload.explanation_token, _KEY, algorithms=["HS256"], audience=_AUDIENCE,
-            options={"verify_exp": False, "require_exp": True, "require_aud": True, "require_sub": True},
+            # Waktu kedaluwarsa diperiksa setelah sesi dan teks cocok.
+            options={"verify_exp": False, "require_aud": True, "require_sub": True},
         )
         text_hash = _digest(payload.text)
     except (JWTError, UnicodeEncodeError):
