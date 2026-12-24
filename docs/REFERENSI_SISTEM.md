@@ -486,8 +486,8 @@ Pembaruan integrasi **18 November 2026** dijelaskan pada [Panduan Arsitektur dan
 
 - Gunakan pembaca/normalisasi bersama.
 - Validasi JSON, `null`, array, boolean, dan pilihan jumlah kata.
-- Gunakan pola Simpan manual: perubahan menjadi draf.
-- Reset mengembalikan formulir ke bawaan dan perlu disimpan.
+- Pilihan grafik dan batas batang langsung disimpan saat diubah.
+- Reset langsung menyimpan nilai bawaan.
 - Event perubahan dikirim setelah penulisan penyimpanan berhasil.
 - Lepaskan listener ketika komponen tidak digunakan.
 - Kegagalan penyimpanan tidak menampilkan “Tersimpan”.

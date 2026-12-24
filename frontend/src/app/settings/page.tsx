@@ -9,11 +9,10 @@ import {
     Bell,
     FileSpreadsheet,
     CheckCircle2,
-    Save,
     RotateCcw,
     Lock,
 } from "lucide-react";
-import type { LimeTopWords, UserSettings } from "@/types/user";
+import type { UserSettings } from "@/types/user";
 import {
     DEFAULT_SETTINGS,
     SETTINGS_KEY,
@@ -34,28 +33,12 @@ export default function SettingsPage() {
         setLoaded(true);
     }, []);
 
-    const handleToggle = (key: "show_lime_chart") => {
-        setSettings((prev) => ({ ...prev, [key]: !prev[key] }));
-        setSavedMsg(false);
-        setErrorMsg("");
-    };
-
-    const handleTopWordsChange = (count: LimeTopWords) => {
-        setSettings((prev) => ({ ...prev, lime_top_words: count }));
-        setSavedMsg(false);
-        setErrorMsg("");
-    };
-
-    const handleSave = () => {
+    const saveSettings = (next: UserSettings) => {
         if (!loaded) return;
         try {
-            const validated = normalizeUserSettings(settings);
-
-            // 1. Simpan data baru ke localStorage terlebih dahulu
+            const validated = normalizeUserSettings(next);
             localStorage.setItem(SETTINGS_KEY, JSON.stringify(validated));
             setSettings(validated);
-
-            // 2. Baru kirim event perubahan agar listener membaca preferensi yang SUDAH tersimpan
             window.dispatchEvent(new Event("veridix:settings-changed"));
             setSavedMsg(true);
             setErrorMsg("");
@@ -63,11 +46,6 @@ export default function SettingsPage() {
             setSavedMsg(false);
             setErrorMsg("Preferensi gagal disimpan di browser.");
         }
-    };
-    const handleReset = () => {
-        setSettings({ ...DEFAULT_SETTINGS });
-        setSavedMsg(false);
-        setErrorMsg("");
     };
 
     return (
@@ -82,34 +60,25 @@ export default function SettingsPage() {
                                 Preferensi Tampilan
                             </h2>
                             <p className="text-xs text-slate-400 mt-0.5">
-                                Sesuaikan tampilan penjelasan hasil analisis. Klik Simpan untuk menerapkan perubahan.
+                                Perubahan tampilan penjelasan disimpan otomatis di browser ini.
                             </p>
                         </div>
 
                         <div className="flex flex-wrap items-center gap-2 self-start sm:self-auto">
                             {savedMsg && (
-                                <span className="text-xs text-emerald-700 font-semibold flex items-center gap-1.5 bg-emerald-50 px-3 py-1.5 rounded-xl border border-emerald-200 animate-in fade-in">
+                                <span role="status" className="text-xs text-emerald-700 font-semibold flex items-center gap-1.5 bg-emerald-50 px-3 py-1.5 rounded-xl border border-emerald-200 animate-in fade-in">
                                     <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600" />
                                     <span>Tersimpan</span>
                                 </span>
                             )}
                             <button
                                 type="button"
-                                onClick={handleReset}
+                                onClick={() => saveSettings(DEFAULT_SETTINGS)}
                                 disabled={!loaded}
                                 className="flex items-center gap-1.5 text-xs font-semibold text-slate-600 hover:text-slate-900 bg-white border border-slate-200 px-3.5 py-2 rounded-xl transition shadow-2xs hover:bg-slate-50 disabled:opacity-50"
                             >
                                 <RotateCcw className="w-3.5 h-3.5 text-slate-400" />
                                 <span>Reset Default</span>
-                            </button>
-                            <button
-                                type="button"
-                                onClick={handleSave}
-                                disabled={!loaded}
-                                className="flex items-center gap-1.5 text-xs font-semibold text-white bg-[#0b2520] hover:bg-[#133730] px-4 py-2 rounded-xl transition shadow-xs disabled:opacity-50"
-                            >
-                                <Save className="w-3.5 h-3.5 text-emerald-400" />
-                                <span>Simpan Pengaturan</span>
                             </button>
                         </div>
                     </div>
@@ -184,7 +153,7 @@ export default function SettingsPage() {
                                 aria-label="Tampilkan grafik LIME"
                                 aria-checked={settings.show_lime_chart}
                                 disabled={!loaded}
-                                onClick={() => handleToggle("show_lime_chart")}
+                                onClick={() => saveSettings({ ...settings, show_lime_chart: !settings.show_lime_chart })}
                                 className={`relative inline-flex h-6 w-11 shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors duration-200 ease-in-out focus:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500/50 disabled:opacity-50 ${settings.show_lime_chart ? "bg-[#0b2520]" : "bg-slate-200"
                                     }`}
                             >
@@ -200,7 +169,7 @@ export default function SettingsPage() {
                             <div>
                                 <p className="font-bold text-slate-800">Jumlah Batang Grafik LIME</p>
                                 <p className="text-slate-500 text-[11px] mt-0.5">
-                                    Atur jumlah batang per arah. Angka bobot tetap tampil untuk setiap kata yang disorot.
+                                    Pilih batas batang per arah saat grafik aktif. Angka bobot mengikuti hasil LIME.
                                 </p>
                             </div>
                             <div className="flex flex-wrap items-center gap-2">
@@ -209,9 +178,9 @@ export default function SettingsPage() {
                                         key={num}
                                         type="button"
                                         disabled={!loaded}
-                                        aria-pressed={settings.lime_top_words === num}
-                                        onClick={() => handleTopWordsChange(num)}
-                                        className={`px-3 py-1.5 rounded-xl text-xs font-bold transition disabled:opacity-50 ${settings.lime_top_words === num
+                                        aria-pressed={loaded && settings.lime_top_words === num}
+                                        onClick={() => saveSettings({ ...settings, lime_top_words: num })}
+                                        className={`px-3 py-1.5 rounded-xl text-xs font-bold transition disabled:opacity-50 ${loaded && settings.lime_top_words === num
                                                 ? "bg-[#0b2520] text-white shadow-xs"
                                                 : "bg-slate-100 text-slate-600 hover:bg-slate-200"
                                             }`}
